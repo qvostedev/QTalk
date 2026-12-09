@@ -2304,11 +2304,35 @@ private fun ProfileStatusDialog(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                SettingsDetail("SIP-логин", account?.username.orEmpty())
-                SettingsDetail("SIP-сервер", account?.domain.orEmpty())
-                SettingsDetail("Порт", account?.port?.toString().orEmpty())
-                SettingsDetail("Транспорт", account?.transport?.name.orEmpty())
-                SettingsDetail("Realm", account?.realm ?: "—")
+                var techInfoExpanded by remember { mutableStateOf(false) }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .clickable { techInfoExpanded = !techInfoExpanded }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        uiText("Техническая информация"),
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        if (techInfoExpanded) "▾" else "▸",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(visible = techInfoExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsDetail("SIP-логин", account?.username.orEmpty())
+                        SettingsDetail("SIP-сервер", account?.domain.orEmpty())
+                        SettingsDetail("Порт", account?.port?.toString().orEmpty())
+                        SettingsDetail("Транспорт", account?.transport?.name.orEmpty())
+                        SettingsDetail("Realm", account?.realm ?: "—")
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onLogout) { Text(uiText("Сменить аккаунт"), color = Danger) } },

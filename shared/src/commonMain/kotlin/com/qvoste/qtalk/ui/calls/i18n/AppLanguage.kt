@@ -49,6 +49,7 @@ private val english = mapOf(
     "Обновите QTalk у всех участников. Исходный звонок сохранён" to "Update QTalk for all participants. Original call retained",
 
     "Очистить" to "Clear", "Прослушать" to "Play", "Остановить" to "Stop",
+    "Техническая информация" to "Technical information",
 
     "Не все участники подтвердили общий экран. Проверьте подключение к сервису конференций и версию QTalk у участников." to "Some participants have not confirmed the shared view. Check the conference service connection and participants' QTalk versions.",
     "Выберите участников для группового звонка" to "Select participants for the group call",
