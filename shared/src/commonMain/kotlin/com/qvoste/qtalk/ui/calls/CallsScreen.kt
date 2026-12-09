@@ -557,6 +557,8 @@ private fun CallsContent(
     var notificationOutageActive by remember { mutableStateOf(false) }
     val historyListState = rememberLazyListState()
     val contactListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
+    val notificationsListState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     val scrollDensity = LocalDensity.current
     val ownDepartment = contacts.firstOrNull { it.number == accountNumber }?.department.orEmpty()
@@ -642,17 +644,24 @@ private fun CallsContent(
             .focusRequester(keyboardDialFocus)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (event.key != Key.DirectionUp && event.key != Key.DirectionDown) return@onPreviewKeyEvent false
-                if (searchFocused || dialerTextInputFocused || call.state.isInProgress) return@onPreviewKeyEvent false
+                val deltaDp = when (event.key) {
+                    Key.DirectionDown -> 64.dp
+                    Key.DirectionUp -> (-64).dp
+                    Key.PageDown -> 320.dp
+                    Key.PageUp -> (-320).dp
+                    else -> return@onPreviewKeyEvent false
+                }
+                if (searchFocused || dialerTextInputFocused || call.state.isInProgress ||
+                    showAddContact || editingContact != null || sidebarAccountOpen || showConferencePicker
+                ) return@onPreviewKeyEvent false
                 val target = when (section) {
                     AppSection.CALLS -> historyListState
                     AppSection.CONTACTS -> contactListState
-                    else -> null
-                } ?: return@onPreviewKeyEvent false
-                val step = with(scrollDensity) { 64.dp.toPx() }
-                scrollScope.launch {
-                    target.scrollBy(if (event.key == Key.DirectionDown) step else -step)
+                    AppSection.SETTINGS -> settingsListState
+                    AppSection.NOTIFICATIONS -> notificationsListState
                 }
+                val step = with(scrollDensity) { deltaDp.toPx() }
+                scrollScope.launch { target.scrollBy(step) }
                 true
             }
             .onKeyEvent { event ->
@@ -714,6 +723,7 @@ private fun CallsContent(
                 onSelect = {
                     searchFocused = false
                     section = it
+                    keyboardDialFocus.requestFocus()
                 }
               )
             }
@@ -810,6 +820,7 @@ private fun CallsContent(
                     registration = registration,
                     autoPinOwnDepartment = autoPinOwnDepartment,
                     ownDepartment = ownDepartment,
+                    settingsListState = settingsListState,
                     onAutoPinOwnDepartmentChange = onAutoPinOwnDepartmentChange,
                     onLogout = onLogout,
                     onRefreshAudioDevices = onRefreshAudioDevices,
@@ -886,7 +897,8 @@ private fun CallsContent(
                     onOpenUpdate = { section = AppSection.SETTINGS },
                     autoPinOwnDepartment = autoPinOwnDepartment,
                     ownDepartment = ownDepartment,
-                    storageError = notificationStorageError
+                    storageError = notificationStorageError,
+                    listState = notificationsListState
                 )
             }
 
@@ -1185,8 +1197,11 @@ private fun CallsHome(
         } else {
             val now = Clock.System.now().toEpochMilliseconds()
             val groups = visibleHistory.groupBy { historyDateHeading(it.startedAtEpochMillis, now) }
-            LazyColumn(Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                state = historyListState,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 groups.forEach { (heading, calls) ->
                     item {
                         Text(
@@ -1453,6 +1468,7 @@ private fun SipSettings(
     registration: RegistrationState,
     autoPinOwnDepartment: Boolean,
     ownDepartment: String,
+    settingsListState: LazyListState = rememberLazyListState(),
     onAutoPinOwnDepartmentChange: (Boolean) -> Unit,
     onLogout: () -> Unit,
     onRefreshAudioDevices: () -> Unit,
@@ -1564,7 +1580,8 @@ private fun SipSettings(
         )
         Spacer(Modifier.height(if (compact) 28.dp else 32.dp))
         LazyColumn(
-            Modifier.fillMaxWidth().weight(1f),
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            state = settingsListState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)
         ) {
         item {
@@ -2480,8 +2497,11 @@ private fun ContactsSection(
         if (visibleContacts.isEmpty()) {
             EmptyMessage(if (contacts.isEmpty()) "Контактов пока нет" else "Ничего не найдено")
         } else {
-            LazyColumn(Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                state = contactListState,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 groups.forEach { (letter, group) ->
                     item {
                         Text(

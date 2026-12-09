@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -55,7 +57,8 @@ internal fun NotificationsSection(
     onOpenUpdate: () -> Unit,
     storageError: String? = null,
     autoPinOwnDepartment: Boolean = false,
-    ownDepartment: String = ""
+    ownDepartment: String = "",
+    listState: LazyListState = rememberLazyListState()
 ) {
     var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFilter by remember { mutableStateOf(0) }
@@ -134,7 +137,11 @@ internal fun NotificationsSection(
         } else {
             val now = Clock.System.now().toEpochMilliseconds()
             val groups = visible.groupBy { historyDateHeading(it.timestamp, now) }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 groups.forEach { (heading, entries) ->
                     item(key = "day:$heading") {
                         Text(
