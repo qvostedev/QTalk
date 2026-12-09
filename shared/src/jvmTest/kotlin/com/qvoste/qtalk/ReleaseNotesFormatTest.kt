@@ -34,7 +34,7 @@ class ReleaseNotesFormatTest {
     }
 
     @Test fun currentReleaseFitsTheVisibleArea() {
-        val body = Path.of("..", "docs", "releases", "1.1.3.md").readText()
+        val body = Path.of("..", "docs", "releases", "1.1.4.md").readText()
         for (language in AppLanguage.entries) {
             val visible = releaseNotesForLanguage(body, language)
             assertTrue(visible.isNotBlank())
