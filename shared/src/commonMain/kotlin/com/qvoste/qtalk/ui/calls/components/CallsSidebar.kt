@@ -39,8 +39,10 @@ import com.qvoste.qtalk.ui.calls.registrationText
 import com.qvoste.qtalk.ui.calls.sectionIcon
 import com.qvoste.qtalk.ui.calls.model.AppSection
 import com.qvoste.qtalk.ui.calls.model.Contact
+import com.qvoste.qtalk.ui.calls.model.EmployeeStatus
 import com.qvoste.qtalk.ui.calls.theme.*
 import com.qvoste.qtalk.voip.RegistrationState
+import com.qvoste.qtalk.voip.TelephonyConnection
 import org.jetbrains.compose.resources.painterResource
 import qtalk.shared.generated.resources.Res
 import qtalk.shared.generated.resources.logo_white_transparent
@@ -52,11 +54,14 @@ internal fun Sidebar(
     registration: RegistrationState,
     compact: Boolean,
     accountContact: Contact?,
+    ownStatus: EmployeeStatus = EmployeeStatus.OFFLINE,
+    connection: TelephonyConnection = TelephonyConnection.CONNECTED,
     hasNotifications: Boolean = false,
     onAccountClick: () -> Unit = {},
     onSelect: (AppSection) -> Unit
 ) {
     val accountInteractions = remember { MutableInteractionSource() }
+    val online = registration == RegistrationState.REGISTERED && connection != TelephonyConnection.NETWORK_UNAVAILABLE
     val navCenters = remember(compact) { mutableStateMapOf<AppSection, Float>() }
     val primary = Primary
     fun navPosition(section: AppSection) = Modifier.onGloballyPositioned {
@@ -123,14 +128,14 @@ internal fun Sidebar(
 
         if (compact) {
             Box(Modifier.clickable(interactionSource = accountInteractions, indication = null, onClick = onAccountClick)) {
-            AccountAvatar(contact = null, registration = registration)
+            AccountAvatar(contact = null, statusColor = if (online) ownStatus.color else Danger)
             }
         } else {
             Row(
                 Modifier.requiredWidth(177.dp).height(46.dp).clickable(interactionSource = accountInteractions, indication = null, onClick = onAccountClick),
                 verticalAlignment = Alignment.Top
             ) {
-                AccountAvatar(contact = accountContact, registration = registration)
+                AccountAvatar(contact = accountContact, statusColor = if (online) ownStatus.color else Danger)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -144,8 +149,8 @@ internal fun Sidebar(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        uiText(registrationText(registration)),
-                        color = TextSecondary,
+                        uiText(if (online) ownStatus.label else "Нет сети"),
+                        color = if (online) ownStatus.color else Danger,
                         fontSize = 10.sp,
                         lineHeight = 11.sp,
                         maxLines = 1
@@ -174,19 +179,12 @@ internal fun Sidebar(
 }
 
 @Composable
-private fun AccountAvatar(contact: Contact?, registration: RegistrationState) {
+private fun AccountAvatar(contact: Contact?, statusColor: Color) {
     Box(Modifier.size(46.dp)) {
         if (contact == null) {
-            AvatarWithStatus(
-                "QT", "QTalk", 46,
-                if (registration == RegistrationState.REGISTERED) Online else TextSecondary
-            )
+            AvatarWithStatus("QT", "QTalk", 46, statusColor)
         } else {
-            ContactAvatarWithStatus(
-                contact.name, contact.telegram, 46,
-                if (registration == RegistrationState.REGISTERED) contact.status.color else TextSecondary,
-                contact.avatarUrl
-            )
+            ContactAvatarWithStatus(contact.name, contact.telegram, 46, statusColor, contact.avatarUrl)
         }
     }
 }

@@ -238,6 +238,10 @@ class LinphoneVoipEngine : VoipEngine {
     private val audioPreferences = Preferences.userRoot().node("com/qvoste/qtalk/audio")
     private val gainPreferences = AudioGainPreferences(audioPreferences)
     private val initialGain = gainPreferences.load()
+    private val microphoneMonitor = MicrophoneLevelMonitor(scope)
+    private val _microphoneLevel = MutableStateFlow(0f)
+    override val microphoneLevel: StateFlow<Float> = _microphoneLevel.asStateFlow()
+    private var microphoneTestJob: Job? = null
     private val audioGain = AudioGainController(scope, initialGain, { levels ->
         applyAudioGain(core, localConference, levels, microphoneMuted, speakerMuted, conferenceHeld,
             handoff?.takeIf { !it.committed }?.staged?.toSet().orEmpty(),
@@ -257,7 +261,8 @@ class LinphoneVoipEngine : VoipEngine {
             speakerVolume = initialGain.speaker,
 
             ringtoneVolume = audioPreferences.getFloat("ringtoneVolume", 0.5f),
-            selectedRingtoneId = storedRingtoneId()
+            selectedRingtoneId = storedRingtoneId(),
+            processing = storedAudioProcessing()
         )
     )
     override val audioSettings = _audioSettings.asStateFlow()
@@ -491,6 +496,7 @@ class LinphoneVoipEngine : VoipEngine {
         core.isNetworkReachable = true
         core.setSipNetworkReachable(true)
         core.setMediaNetworkReachable(true)
+        applyAudioProcessing(storedAudioProcessing())
 
         // ALSA default на Linux передаёт выбор микрофона и выхода PipeWire/PulseAudio.
         if (System.getProperty("os.name").startsWith("Linux", ignoreCase = true)) {
@@ -711,6 +717,18 @@ class LinphoneVoipEngine : VoipEngine {
             _callStatus.value = previous
             error("Не удалось завершить звонок")
         }
+    }
+
+    override suspend fun forceHangUp() = withContext(linphoneDispatcher) {
+        diagnostic("force_hangup", reason = "user_requested")
+        handoff = null
+        conferenceInviteJob?.cancel()
+        runCatching { conferenceSession.hangUpAll() }
+            .onFailure { diagnostic("force_hangup_error", reason = it.javaClass.simpleName) }
+        currentCall?.let { runCatching { it.terminate() } }
+        runCatching { core.calls?.forEach { call -> runCatching { call.terminate() } } }
+        _conferenceStatus.value = ConferenceStatus()
+        _callStatus.value = _callStatus.value.copy(state = CallState.ENDED)
     }
 
     override suspend fun sendDtmf(digit: Char) = withContext(linphoneDispatcher) {
@@ -1504,6 +1522,36 @@ class LinphoneVoipEngine : VoipEngine {
         audioGain.target(audioGain.target.copy(speaker = normalized))
     }
 
+    override suspend fun setAudioProcessing(processing: AudioProcessing) = withContext(linphoneDispatcher) {
+        audioPreferences.putBoolean("echoCancellation", processing.echoCancellation)
+        audioPreferences.putBoolean("noiseSuppression", processing.noiseSuppression)
+        audioPreferences.putBoolean("agc", processing.agc)
+        audioPreferences.putBoolean("echoLimiter", processing.echoLimiter)
+        withContext(Dispatchers.IO) { audioPreferences.flush() }
+        _audioSettings.value = _audioSettings.value.copy(processing = processing)
+        if (coreStarted) applyAudioProcessing(processing)
+    }
+
+    override suspend fun startMicrophoneTest() {
+        microphoneMonitor.start()
+        _audioSettings.value = _audioSettings.value.copy(microphoneTesting = true)
+        microphoneTestJob?.cancel()
+        microphoneTestJob = scope.launch {
+            microphoneMonitor.level.collect { level ->
+                _microphoneLevel.value = level
+                _audioSettings.value = _audioSettings.value.copy(microphoneLevel = level)
+            }
+        }
+    }
+
+    override suspend fun stopMicrophoneTest() {
+        microphoneTestJob?.cancel()
+        microphoneTestJob = null
+        microphoneMonitor.stop()
+        _microphoneLevel.value = 0f
+        _audioSettings.value = _audioSettings.value.copy(microphoneTesting = false, microphoneLevel = 0f)
+    }
+
 
 
     override suspend fun setRingtoneVolume(value: Float) = withContext(linphoneDispatcher) {
@@ -1579,7 +1627,28 @@ class LinphoneVoipEngine : VoipEngine {
             previewRingtoneId = ringtonePreview.playing.value,
             ringtoneVolume = ringtoneVolume,
             selectedRingtoneId = ringtoneId,
-            ringtones = QTalkRingtones + customRingtones()
+            ringtones = QTalkRingtones + customRingtones(),
+            processing = storedAudioProcessing()
+        )
+    }
+
+    private fun storedAudioProcessing(): AudioProcessing = AudioProcessing(
+        echoCancellation = audioPreferences.getBoolean("echoCancellation", true),
+        noiseSuppression = audioPreferences.getBoolean("noiseSuppression", true),
+        agc = audioPreferences.getBoolean("agc", true),
+        echoLimiter = audioPreferences.getBoolean("echoLimiter", false)
+    )
+
+    private fun applyAudioProcessing(processing: AudioProcessing) {
+        if (!coreStarted) return
+        core.setEchoCancellationEnabled(processing.echoCancellation)
+        core.setNoiseSuppressionEnabled(processing.noiseSuppression)
+        core.setAgcEnabled(processing.agc)
+        core.setEchoLimiterEnabled(processing.echoLimiter)
+        diagnostic(
+            "audio_processing",
+            reason = "echoCancellation=${processing.echoCancellation} noiseSuppression=${processing.noiseSuppression} " +
+                "agc=${processing.agc} echoLimiter=${processing.echoLimiter}"
         )
     }
 

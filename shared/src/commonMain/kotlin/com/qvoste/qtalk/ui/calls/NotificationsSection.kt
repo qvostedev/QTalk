@@ -53,7 +53,9 @@ internal fun NotificationsSection(
     searchFocusRequester: FocusRequester,
     availableUpdateVersion: String?,
     onOpenUpdate: () -> Unit,
-    storageError: String? = null
+    storageError: String? = null,
+    autoPinOwnDepartment: Boolean = false,
+    ownDepartment: String = ""
 ) {
     var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFilter by remember { mutableStateOf(0) }
@@ -98,7 +100,8 @@ internal fun NotificationsSection(
         Spacer(Modifier.height(35.dp))
         FavoritesSection(
             contacts, compact, "Все  ›", onShowAllContacts, onSelectContact,
-            onAddContact, canTransfer, onTransferEmployee
+            onAddContact, canTransfer, onTransferEmployee,
+            autoPinOwnDepartment, ownDepartment
         )
         Spacer(Modifier.height(if (compact) 28.dp else 32.dp))
         storageError?.let {

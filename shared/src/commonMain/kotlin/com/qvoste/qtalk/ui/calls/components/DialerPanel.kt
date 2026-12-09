@@ -79,6 +79,7 @@ internal fun DialerPanel(
     onCall: () -> Unit,
     onHangUp: () -> Unit,
     onTransferEmployee: (Contact) -> Unit,
+    autoPinnedContact: Boolean = false,
     initialContactNumber: String = number,
     onCreateContact: (String) -> Unit = { onEditContact(Contact("", it, false)) }
 ) {
@@ -401,9 +402,15 @@ internal fun DialerPanel(
                         }
                         Spacer(Modifier.weight(1f))
                         if (displayedContact != null) {
+                            val pinnedByDepartment = autoPinnedContact && !displayedContact.favorite
                             ContactTextAction(
-                                if (displayedContact.favorite) "Открепить" else "Закрепить",
-                                TextPrimary
+                                when {
+                                    displayedContact.favorite -> "Открепить"
+                                    pinnedByDepartment -> "Закреплён (отдел)"
+                                    else -> "Закрепить"
+                                },
+                                TextPrimary,
+                                enabled = !pinnedByDepartment
                             ) { onToggleFavorite(displayedContact) }
                             Spacer(Modifier.width(14.dp))
                             ContactTextAction("Изменить", TextPrimary) { onEditContact(displayedContact) }
@@ -521,7 +528,6 @@ internal fun DialerPanel(
         ) {
             if (call.state.isInProgress) onHangUp() else if (canCall) onCall()
         }
-        error?.let { Text(it, color = Danger, fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterHorizontally)) }
     }
     }
 }

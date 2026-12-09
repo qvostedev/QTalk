@@ -13,6 +13,7 @@ import qtalk.shared.generated.resources.icon_github
 import com.qvoste.qtalk.ui.calls.components.QTALK_REPOSITORY_URL
 import com.qvoste.qtalk.ui.calls.components.openExternalUrl
 import com.qvoste.qtalk.support.SupportScreen
+import com.qvoste.qtalk.support.AppLog
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -30,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.layout.heightIn
@@ -58,6 +60,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -125,6 +130,7 @@ import com.qvoste.qtalk.voip.ConferencePhase
 import com.qvoste.qtalk.voip.CallStatus
 import com.qvoste.qtalk.voip.AudioDeviceInfo
 import com.qvoste.qtalk.voip.AudioSettings
+import com.qvoste.qtalk.voip.AudioProcessing
 import com.qvoste.qtalk.voip.RingtoneInfo
 import com.qvoste.qtalk.voip.RegistrationState
 import com.qvoste.qtalk.voip.SipAccount
@@ -163,6 +169,7 @@ import qtalk.shared.generated.resources.icon_settings_theme
 import qtalk.shared.generated.resources.icon_settings_scale
 import qtalk.shared.generated.resources.icon_telegram
 import qtalk.shared.generated.resources.icon_add_contact
+import qtalk.shared.generated.resources.icon_pin
 import qtalk.shared.generated.resources.icon_plus
 import qtalk.shared.generated.resources.logo_white_transparent
 import qtalk.shared.generated.resources.logo_light_transparent
@@ -205,6 +212,8 @@ fun CallsScreen(
     val call by viewModel.callStatus.collectAsState()
     val conference by viewModel.conferenceStatus.collectAsState()
     val error by viewModel.error.collectAsState()
+    val ownStatus by viewModel.ownStatus.collectAsState()
+    val autoPinOwnDepartment by viewModel.autoPinOwnDepartment.collectAsState()
     val accountNumber by viewModel.accountNumber.collectAsState()
     val authenticationRequired by viewModel.authenticationRequired.collectAsState()
     val accountDraft by viewModel.accountDraft.collectAsState()
@@ -238,6 +247,10 @@ fun CallsScreen(
         registration = registration,
         call = call,
         error = error,
+        ownStatus = ownStatus,
+        onOwnStatusChange = viewModel::setOwnStatus,
+        autoPinOwnDepartment = autoPinOwnDepartment,
+        onAutoPinOwnDepartmentChange = viewModel::setAutoPinOwnDepartment,
         accountNumber = accountNumber,
         account = accountDraft,
         audioSettings = audioSettings,
@@ -271,6 +284,9 @@ fun CallsScreen(
         onMicrophoneSensitivityChange = viewModel::setMicrophoneSensitivity,
 
         onSpeakerVolumeChange = viewModel::setSpeakerVolume,
+        onAudioProcessingChange = viewModel::setAudioProcessing,
+        onStartMicrophoneTest = viewModel::startMicrophoneTest,
+        onStopMicrophoneTest = viewModel::stopMicrophoneTest,
         onRingtoneVolumeChange = viewModel::setRingtoneVolume,
         onPreviewRingtone = viewModel::previewRingtone,
         onStopRingtonePreview = viewModel::stopRingtonePreview,
@@ -451,6 +467,10 @@ private fun CallsContent(
     registration: RegistrationState,
     call: CallStatus,
     error: String?,
+    ownStatus: EmployeeStatus,
+    onOwnStatusChange: (EmployeeStatus) -> Unit,
+    autoPinOwnDepartment: Boolean,
+    onAutoPinOwnDepartmentChange: (Boolean) -> Unit,
     accountNumber: String,
     account: SipAccount?,
     audioSettings: AudioSettings,
@@ -484,6 +504,9 @@ private fun CallsContent(
     onMicrophoneSensitivityChange: (Float) -> Unit,
 
     onSpeakerVolumeChange: (Float) -> Unit,
+    onAudioProcessingChange: (AudioProcessing) -> Unit,
+    onStartMicrophoneTest: () -> Unit,
+    onStopMicrophoneTest: () -> Unit,
     onRingtoneVolumeChange: (Float) -> Unit,
     onPreviewRingtone: (String) -> Unit,
     onStopRingtonePreview: () -> Unit,
@@ -504,7 +527,16 @@ private fun CallsContent(
     var contactsFilter by rememberSaveable { mutableStateOf(ContactFilter.ALL) }
     var sidebarAccountOpen by remember { mutableStateOf(false) }
     if (sidebarAccountOpen) {
-        AccountSettingsDialog(account, onLogout, onDismiss = { sidebarAccountOpen = false })
+        ProfileStatusDialog(
+            contact = contacts.firstOrNull { it.number == accountNumber },
+            account = account,
+            ownStatus = ownStatus,
+            online = registration == RegistrationState.REGISTERED &&
+                connection != TelephonyConnection.NETWORK_UNAVAILABLE,
+            onSelectStatus = onOwnStatusChange,
+            onLogout = onLogout,
+            onDismiss = { sidebarAccountOpen = false }
+        )
     }
     var number by rememberSaveable { mutableStateOf("") }
     var selectedContact by remember { mutableStateOf<Contact?>(null) }
@@ -520,9 +552,22 @@ private fun CallsContent(
     val loadedNotifications = remember { notificationStore.mapCatching { it.load() } }
     var notifications by remember { mutableStateOf(loadedNotifications.getOrDefault(emptyList())) }
     var notificationStorageError by remember {
-        mutableStateOf(if (loadedNotifications.isFailure) "Не удалось загрузить историю уведомлений" else null)
+        mutableStateOf(null)
     }
     var notificationOutageActive by remember { mutableStateOf(false) }
+    val historyListState = rememberLazyListState()
+    val contactListState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
+    val scrollDensity = LocalDensity.current
+    val ownDepartment = contacts.firstOrNull { it.number == accountNumber }?.department.orEmpty()
+    val autoPinnedNumbers = if (autoPinOwnDepartment && ownDepartment.isNotBlank()) {
+        contacts.filter { it.department.equals(ownDepartment, ignoreCase = true) }
+            .map { it.number.normalizedContactNumber() }
+            .toSet()
+    } else emptySet()
+    LaunchedEffect(error) {
+        error?.let { AppLog.warn("Action failed: $it") }
+    }
     LaunchedEffect(notifications) {
         if (loadedNotifications.isFailure) return@LaunchedEffect
         try {
@@ -533,7 +578,7 @@ private fun CallsContent(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            notificationStorageError = "Не удалось сохранить историю уведомлений"
+            AppLog.warn("Notification history could not be saved")
         }
     }
     LaunchedEffect(availableUpdateVersion, availableUpdateDescription) {
@@ -595,6 +640,21 @@ private fun CallsContent(
         Modifier.fillMaxSize()
             .background(AppBackground)
             .focusRequester(keyboardDialFocus)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key != Key.DirectionUp && event.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                if (searchFocused || dialerTextInputFocused || call.state.isInProgress) return@onPreviewKeyEvent false
+                val target = when (section) {
+                    AppSection.CALLS -> historyListState
+                    AppSection.CONTACTS -> contactListState
+                    else -> null
+                } ?: return@onPreviewKeyEvent false
+                val step = with(scrollDensity) { 64.dp.toPx() }
+                scrollScope.launch {
+                    target.scrollBy(if (event.key == Key.DirectionDown) step else -step)
+                }
+                true
+            }
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
 
@@ -639,7 +699,7 @@ private fun CallsContent(
         val unscaledDensity = LocalUnscaledDensity.current ?: LocalDensity.current
         val scaledDensity = LocalDensity.current
         val appliedScale = scaledDensity.density / unscaledDensity.density
-        Row(Modifier.fillMaxSize().padding(top = if (connection.showWarning) 60.dp else 0.dp)
+        Row(Modifier.fillMaxSize()
             .then(if (showCallOverlay || showConferencePicker) Modifier.blur(CallOverlayBlur) else Modifier)) {
             CompositionLocalProvider(LocalDensity provides unscaledDensity) {
               Sidebar(
@@ -647,6 +707,8 @@ private fun CallsContent(
                 registration = registration,
                 compact = compact,
                 accountContact = contacts.firstOrNull { it.number == accountNumber },
+                ownStatus = ownStatus,
+                connection = connection,
                 hasNotifications = hasUnreadUpdate,
                 onAccountClick = { sidebarAccountOpen = true },
                 onSelect = {
@@ -663,6 +725,9 @@ private fun CallsContent(
                     modifier = Modifier.weight(1f),
                     compact = compact,
                     contacts = contacts,
+                    autoPinOwnDepartment = autoPinOwnDepartment,
+                    ownDepartment = ownDepartment,
+                    historyListState = historyListState,
                     history = history,
                     selectedFilter = callsFilter,
                     onFilterChange = { callsFilter = it },
@@ -706,6 +771,9 @@ private fun CallsContent(
                     modifier = Modifier.weight(1f),
                     compact = compact,
                     contacts = contacts,
+                    autoPinOwnDepartment = autoPinOwnDepartment,
+                    ownDepartment = ownDepartment,
+                    contactListState = contactListState,
                     onAddContact = {
                         editingContact = null
                         newContactInitialNumber = ""
@@ -740,6 +808,9 @@ private fun CallsContent(
                     account = account,
                     audioSettings = audioSettings,
                     registration = registration,
+                    autoPinOwnDepartment = autoPinOwnDepartment,
+                    ownDepartment = ownDepartment,
+                    onAutoPinOwnDepartmentChange = onAutoPinOwnDepartmentChange,
                     onLogout = onLogout,
                     onRefreshAudioDevices = onRefreshAudioDevices,
                     onSelectInputAudioDevice = onSelectInputAudioDevice,
@@ -747,6 +818,9 @@ private fun CallsContent(
                     onMicrophoneSensitivityChange = onMicrophoneSensitivityChange,
 
                     onSpeakerVolumeChange = onSpeakerVolumeChange,
+                    onAudioProcessingChange = onAudioProcessingChange,
+                    onStartMicrophoneTest = onStartMicrophoneTest,
+                    onStopMicrophoneTest = onStopMicrophoneTest,
                     onRingtoneVolumeChange = onRingtoneVolumeChange,
                     onPreviewRingtone = onPreviewRingtone,
                     onStopRingtonePreview = onStopRingtonePreview,
@@ -810,6 +884,8 @@ private fun CallsContent(
                     searchFocusRequester = searchFocusRequester,
                     availableUpdateVersion = availableUpdateVersion,
                     onOpenUpdate = { section = AppSection.SETTINGS },
+                    autoPinOwnDepartment = autoPinOwnDepartment,
+                    ownDepartment = ownDepartment,
                     storageError = notificationStorageError
                 )
             }
@@ -823,6 +899,9 @@ private fun CallsContent(
                 DialerPanel(
                     number = number,
                     contact = selectedContact?.latestFrom(contacts),
+                    autoPinnedContact = selectedContact?.let {
+                        it.number.normalizedContactNumber() in autoPinnedNumbers
+                    } == true,
                     contactBeingEdited = contactBeingEdited,
                     creatingContact = showAddContact,
                     initialContactNumber = newContactInitialNumber,
@@ -958,9 +1037,10 @@ private fun CallsContent(
                     if (creatingRoom) onStartConference(targets) else onInviteConference(targets) },
                 onDismiss = { showConferencePicker = false })
         }
-        if (connection.showWarning) {
-            TelephonyConnectionBanner(connection, onRetryConnection, onEditSipAccount,
-                Modifier.align(Alignment.TopCenter))
+        LaunchedEffect(connection, registration) {
+            if (connection.showWarning || registration == RegistrationState.FAILED) {
+                AppLog.warn("Telephony state: connection=${connection.name} registration=${registration.name}")
+            }
         }
     }
 }
@@ -1013,40 +1093,15 @@ private fun ConferenceParticipantDialog(
 }
 
 @Composable
-private fun TelephonyConnectionBanner(
-    connection: TelephonyConnection,
-    onRetry: () -> Unit,
-    onEditAccount: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val message = when (connection) {
-        TelephonyConnection.NETWORK_UNAVAILABLE -> "Нет сетевого подключения. Проверьте подключение к сети."
-        TelephonyConnection.AUTHENTICATION_FAILED -> "Сервер отклонил авторизацию. Проверьте логин и пароль."
-        TelephonyConnection.REGISTRATION_REJECTED -> "Сервер отклонил регистрацию. Проверьте настройки SIP."
-        TelephonyConnection.CONNECTING -> "Подключение к серверу телефонии…"
-        else -> "Нет связи с сервером телефонии. Переподключаемся…"
-    }
-    Row(modifier.fillMaxWidth().heightIn(min = 52.dp).background(ControlBackground)
-        .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(uiText(message), color = if (connection == TelephonyConnection.CONNECTING) TextSecondary else Danger,
-            modifier = Modifier.weight(1f), fontSize = 12.sp)
-        TextButton(onClick = if (connection in setOf(TelephonyConnection.AUTHENTICATION_FAILED,
-                TelephonyConnection.REGISTRATION_REJECTED)) onEditAccount else onRetry,
-            enabled = connection != TelephonyConnection.CONNECTING) {
-            Text(uiText(if (connection in setOf(TelephonyConnection.AUTHENTICATION_FAILED,
-                    TelephonyConnection.REGISTRATION_REJECTED)) "Настроить аккаунт" else "Повторить"), color = Primary)
-        }
-    }
-}
-
-
-@Composable
 private fun CallsHome(
     onCreateConference: (() -> Unit)?,
     modifier: Modifier,
     compact: Boolean,
     contacts: List<Contact>,
+    autoPinOwnDepartment: Boolean,
+    ownDepartment: String,
     history: List<HistoryItem>,
+    historyListState: LazyListState,
     onAddContact: () -> Unit,
     onShowAllContacts: () -> Unit,
     onSelectContact: (Contact) -> Unit,
@@ -1064,6 +1119,7 @@ private fun CallsHome(
 ) {
     val filter = selectedFilter
     val unreadMissedCount = history.count { it.missed && !it.missedAcknowledged }
+
     LaunchedEffect(filter, unreadMissedCount) {
         if (filter == CallFilter.MISSED && unreadMissedCount > 0) {
             onMissedCallsSeen()
@@ -1092,6 +1148,8 @@ private fun CallsHome(
         Spacer(Modifier.height(35.dp))
         FavoritesSection(
             contacts = contacts,
+            autoPinOwnDepartment = autoPinOwnDepartment,
+            ownDepartment = ownDepartment,
             compact = compact,
             trailingText = "Все  ›",
             onTrailingClick = onShowAllContacts,
@@ -1127,7 +1185,8 @@ private fun CallsHome(
         } else {
             val now = Clock.System.now().toEpochMilliseconds()
             val groups = visibleHistory.groupBy { historyDateHeading(it.startedAtEpochMillis, now) }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 groups.forEach { (heading, calls) ->
                     item {
                         Text(
@@ -1251,6 +1310,15 @@ private fun FavoriteItem(
     }
 }
 
+private fun pinnedContacts(
+    contacts: List<Contact>,
+    autoPinOwnDepartment: Boolean,
+    ownDepartment: String
+): List<Contact> = contacts.filter {
+    it.favorite || (autoPinOwnDepartment && ownDepartment.isNotBlank() &&
+        it.department.equals(ownDepartment, ignoreCase = true))
+}
+
 @Composable
 internal fun FavoritesSection(
     contacts: List<Contact>,
@@ -1260,7 +1328,9 @@ internal fun FavoritesSection(
     onSelectContact: (Contact) -> Unit,
     onAddContact: () -> Unit,
     canTransfer: Boolean,
-    onTransferEmployee: (Contact) -> Unit
+    onTransferEmployee: (Contact) -> Unit,
+    autoPinOwnDepartment: Boolean = false,
+    ownDepartment: String = ""
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(uiText("Избранное"), color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -1282,7 +1352,7 @@ internal fun FavoritesSection(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(gap)
         ) {
-            contacts.filter { it.favorite }.forEach { contact ->
+            pinnedContacts(contacts, autoPinOwnDepartment, ownDepartment).forEach { contact ->
                 FavoriteItem(contact, canTransfer, onTransferEmployee) { onSelectContact(contact) }
             }
             Column(
@@ -1381,6 +1451,9 @@ private fun SipSettings(
     account: SipAccount?,
     audioSettings: AudioSettings,
     registration: RegistrationState,
+    autoPinOwnDepartment: Boolean,
+    ownDepartment: String,
+    onAutoPinOwnDepartmentChange: (Boolean) -> Unit,
     onLogout: () -> Unit,
     onRefreshAudioDevices: () -> Unit,
     onSelectInputAudioDevice: (String) -> Unit,
@@ -1388,6 +1461,9 @@ private fun SipSettings(
     onMicrophoneSensitivityChange: (Float) -> Unit,
 
     onSpeakerVolumeChange: (Float) -> Unit,
+    onAudioProcessingChange: (AudioProcessing) -> Unit,
+    onStartMicrophoneTest: () -> Unit,
+    onStopMicrophoneTest: () -> Unit,
     onRingtoneVolumeChange: (Float) -> Unit,
     onPreviewRingtone: (String) -> Unit,
     onStopRingtonePreview: () -> Unit,
@@ -1411,6 +1487,9 @@ private fun SipSettings(
     searchFocusRequester: FocusRequester
 ) {
     var showAccount by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose { onStopMicrophoneTest() }
+    }
     var showSupport by remember { mutableStateOf(false) }
     if (showSupport) {
         SupportScreen(onBack = { showSupport = false }, modifier = modifier)
@@ -1479,7 +1558,9 @@ private fun SipSettings(
             onSelectContact = onSelectContact,
             onAddContact = onAddContact,
             canTransfer = canTransfer,
-            onTransferEmployee = onTransferEmployee
+            onTransferEmployee = onTransferEmployee,
+            autoPinOwnDepartment = autoPinOwnDepartment,
+            ownDepartment = ownDepartment
         )
         Spacer(Modifier.height(if (compact) 28.dp else 32.dp))
         LazyColumn(
@@ -1558,12 +1639,6 @@ private fun SipSettings(
                 onValueChangeFinished = { onSpeakerVolumeChange(speakerVolume) }
             )
             Spacer(Modifier.height(20.dp))
-            SettingsSliderRow(
-                label = "Громкость рингтона",
-                value = ringtoneVolume,
-                onValueChange = { ringtoneVolume = it },
-                onValueChangeFinished = { onRingtoneVolumeChange(ringtoneVolume) }
-            )
             SettingsActionRow(
                 icon = Res.drawable.icon_settings_ringtone,
                 title = "Рингтон",
@@ -1571,7 +1646,39 @@ private fun SipSettings(
                 value = ringtoneName,
                 onClick = { showRingtones = true }
             )
-
+            SettingsSliderRow(
+                label = "Громкость рингтона",
+                value = ringtoneVolume,
+                onValueChange = { ringtoneVolume = it },
+                onValueChangeFinished = { onRingtoneVolumeChange(ringtoneVolume) }
+            )
+            Spacer(Modifier.height(22.dp))
+            SettingsSectionTitle("Обработка звука", "Качество связи в звонках")
+            Spacer(Modifier.height(8.dp))
+            SettingsSwitchRow(
+                title = "Эхоподавление",
+                subtitle = "Убирает эхо собеседника из вашего микрофона",
+                checked = audioSettings.processing.echoCancellation,
+                onCheckedChange = { onAudioProcessingChange(audioSettings.processing.copy(echoCancellation = it)) }
+            )
+            SettingsSwitchRow(
+                title = "Шумоподавление",
+                subtitle = "Приглушает фоновый шум вокруг вас",
+                checked = audioSettings.processing.noiseSuppression,
+                onCheckedChange = { onAudioProcessingChange(audioSettings.processing.copy(noiseSuppression = it)) }
+            )
+            SettingsSwitchRow(
+                title = "Автогромкость",
+                subtitle = "Автоматически подстраивает уровень микрофона",
+                checked = audioSettings.processing.agc,
+                onCheckedChange = { onAudioProcessingChange(audioSettings.processing.copy(agc = it)) }
+            )
+            MicrophoneTestRow(
+                testing = audioSettings.microphoneTesting,
+                level = audioSettings.microphoneLevel,
+                onStart = onStartMicrophoneTest,
+                onStop = onStopMicrophoneTest
+            )
             Spacer(Modifier.height(30.dp))
             SettingsSectionTitle("Система", "Параметры приложения")
             Spacer(Modifier.height(10.dp))
@@ -1601,6 +1708,17 @@ private fun SipSettings(
                 title = "База данных",
                 subtitle = contactDatabaseState.message,
                 onClick = { showDatabase = true }
+            )
+            SettingsActionRow(
+                icon = Res.drawable.icon_pin,
+                title = "Закреплять сотрудников своего отдела",
+                subtitle = when {
+                    ownDepartment.isBlank() -> "Отдел не найден в справочнике"
+                    autoPinOwnDepartment -> "«$ownDepartment» в избранном"
+                    else -> "Сотрудники «$ownDepartment» не закрепляются"
+                },
+                value = if (autoPinOwnDepartment) "Вкл" else "Выкл",
+                onClick = { onAutoPinOwnDepartmentChange(!autoPinOwnDepartment) }
             )
             SettingsActionRow(
                 icon = Res.drawable.icon_settings_about,
@@ -1666,7 +1784,7 @@ private fun SipSettings(
         )
     }
     if (showAccount) {
-        AccountSettingsDialog(account, onLogout, onDismiss = { showAccount = false })
+        SipAccountDetailsDialog(account, onLogout, onDismiss = { showAccount = false })
     }
     if (showInputDevices) {
         AudioDeviceDialog(
@@ -1915,6 +2033,80 @@ private fun SettingsActionRow(
 }
 
 @Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactions, indication = null) { onCheckedChange(!checked) }
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                uiText(title),
+                color = TextPrimary.onHover(hovered),
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            subtitle?.let { Text(uiText(it), color = TextSecondary.onHover(hovered), fontSize = 10.sp, lineHeight = 12.sp) }
+        }
+        Spacer(Modifier.width(16.dp))
+        Box(
+            Modifier.width(40.dp).height(22.dp).clip(RoundedCornerShape(11.dp))
+                .background(if (checked) Primary else ControlBackground).padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        ) {
+            Box(Modifier.size(18.dp).background(if (checked) Color.White else TextSecondary, CircleShape))
+        }
+    }
+}
+
+@Composable
+private fun MicrophoneTestRow(
+    testing: Boolean,
+    level: Float,
+    onStart: () -> Unit,
+    onStop: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    uiText("Проверка микрофона"),
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    uiText(if (testing) "Говорите — полоса покажет уровень" else "Проверьте, что вас слышно"),
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp
+                )
+            }
+            TextButton(onClick = if (testing) onStop else onStart) {
+                Text(uiText(if (testing) "Остановить" else "Проверить"), color = Primary, fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(ControlBackground)) {
+            Box(
+                Modifier.fillMaxHeight().fillMaxWidth(if (testing) level.coerceIn(0f, 1f) else 0f)
+                    .background(if (level > 0.85f) Danger else Primary)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsSliderRow(
     label: String,
     value: Float,
@@ -1987,12 +2179,96 @@ private fun SettingsSliderRow(
 }
 
 @Composable
-private fun AccountSettingsDialog(account: SipAccount?, onLogout: () -> Unit, onDismiss: () -> Unit) {
+private fun SipAccountDetailsDialog(account: SipAccount?, onLogout: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(uiText("Настройка аккаунта"), color = TextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsDetail("SIP-логин", account?.username.orEmpty())
+                SettingsDetail("SIP-сервер", account?.domain.orEmpty())
+                SettingsDetail("Порт", account?.port?.toString().orEmpty())
+                SettingsDetail("Транспорт", account?.transport?.name.orEmpty())
+                SettingsDetail("Realm", account?.realm ?: "—")
+            }
+        },
+        confirmButton = { TextButton(onClick = onLogout) { Text(uiText("Сменить аккаунт"), color = Danger) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(uiText("Закрыть"), color = TextPrimary) } }
+    )
+}
+
+@Composable
+private fun ProfileStatusDialog(
+    contact: Contact?,
+    account: SipAccount?,
+    ownStatus: EmployeeStatus,
+    online: Boolean,
+    onSelectStatus: (EmployeeStatus) -> Unit,
+    onLogout: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(uiText("Профиль и статус"), color = TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ContactAvatarWithStatus(
+                        contact?.name ?: account?.username.orEmpty().ifBlank { "QTalk" },
+                        contact?.telegram.orEmpty(),
+                        46,
+                        if (online) ownStatus.color else Danger,
+                        contact?.avatarUrl.orEmpty()
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            contact?.name ?: account?.username.orEmpty().ifBlank { "QTalk" },
+                            color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            contact?.position.orEmpty().ifBlank { uiText("Должность не указана") },
+                            color = TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            contact?.company.orEmpty().ifBlank { uiText("Компания не указана") },
+                            color = TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            contact?.telegram.orEmpty().ifBlank { uiText("Telegram не указан") },
+                            color = TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    uiText(if (online) ownStatus.label else "Нет сети"),
+                    color = if (online) ownStatus.color else Danger,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Column {
+                    EmployeeStatus.entries.filter(EmployeeStatus::manualChoice).forEach { status ->
+                        val selectedStatus = status == ownStatus
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectStatus(status) }
+                                .background(if (selectedStatus) Primary.copy(alpha = .12f) else Color.Transparent)
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(9.dp).background(status.color, CircleShape))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                uiText(status.label),
+                                color = if (selectedStatus) TextPrimary else TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Spacer(Modifier.weight(1f))
+                            if (selectedStatus) Text("✓", color = Primary, fontSize = 13.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 SettingsDetail("SIP-логин", account?.username.orEmpty())
                 SettingsDetail("SIP-сервер", account?.domain.orEmpty())
                 SettingsDetail("Порт", account?.port?.toString().orEmpty())
@@ -2063,7 +2339,6 @@ internal fun RingtoneDialog(
     DisposableEffect(Unit) { onDispose { onStop() } }
     var pendingRingtoneId by remember(selectedRingtoneId) { mutableStateOf(selectedRingtoneId) }
     var imported by remember { mutableStateOf(customRingtones()) }
-    var importError by remember { mutableStateOf<String?>(null) }
     val importScope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2097,12 +2372,13 @@ internal fun RingtoneDialog(
                     importScope.launch {
                         try {
                             importLocalMedia(false)?.let { pendingRingtoneId = it; imported = customRingtones() }
-                            importError = null
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) { importError = e.message }
+                        catch (e: Exception) {
+                            AppLog.warn("Ringtone import failed: ${e.message ?: e::class.simpleName}")
+                        }
                     }
                 }) { Text(uiText("Загрузить рингтон"), color = Primary) }
-                importError?.let { Text(it, color = Danger, fontSize = 11.sp) }
+
             }
         },
         confirmButton = {
@@ -2139,6 +2415,9 @@ private fun ContactsSection(
     modifier: Modifier,
     compact: Boolean,
     contacts: List<Contact>,
+    autoPinOwnDepartment: Boolean,
+    ownDepartment: String,
+    contactListState: LazyListState,
     onAddContact: () -> Unit,
     onSelectContact: (Contact) -> Unit,
     onCallContact: (Contact) -> Unit,
@@ -2177,8 +2456,10 @@ private fun ContactsSection(
         Spacer(Modifier.height(35.dp))
         FavoritesSection(
             contacts = contacts,
+            autoPinOwnDepartment = autoPinOwnDepartment,
+            ownDepartment = ownDepartment,
             compact = compact,
-            trailingText = "${contacts.count { it.favorite }} контактов",
+            trailingText = "${pinnedContacts(contacts, autoPinOwnDepartment, ownDepartment).size} контактов",
             onTrailingClick = {},
             onSelectContact = onSelectContact,
             onAddContact = onAddContact,
@@ -2199,7 +2480,8 @@ private fun ContactsSection(
         if (visibleContacts.isEmpty()) {
             EmptyMessage(if (contacts.isEmpty()) "Контактов пока нет" else "Ничего не найдено")
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 groups.forEach { (letter, group) ->
                     item {
                         Text(

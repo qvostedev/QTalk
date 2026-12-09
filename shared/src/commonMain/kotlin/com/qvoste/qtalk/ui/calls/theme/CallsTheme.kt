@@ -80,6 +80,7 @@ internal fun Color.onHover(hovered: Boolean): Color = if (!hovered) this else
 internal val EmployeeStatus.color: Color
     @Composable get() = when (this) {
         EmployeeStatus.AVAILABLE -> Online
+        EmployeeStatus.AWAY -> Primary
         EmployeeStatus.BUSY -> Busy
         EmployeeStatus.OFFLINE -> TextSecondary
     }

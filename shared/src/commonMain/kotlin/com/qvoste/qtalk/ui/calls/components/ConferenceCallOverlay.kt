@@ -95,9 +95,6 @@ internal fun ConferenceCallOverlay(
             Text(uiText("Организатор передаст звонок при выходе"), color = TextSecondary, fontSize = 16.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(20.dp))
             Text(formatDuration(seconds), color = TextSecondary, fontSize = 18.sp)
-            error?.let {
-                Text(uiText(it), color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
-            }
             if (conference.message.isNotBlank()) Text(uiText(conference.message), color = TextSecondary,
                 fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.height(20.dp))

@@ -40,6 +40,8 @@ import com.qvoste.qtalk.ui.calls.model.EmployeeStatus
 import com.qvoste.qtalk.ui.calls.model.PreferencesContactStore
 import com.qvoste.qtalk.ui.calls.model.PreferencesContactNoteStore
 import com.qvoste.qtalk.ui.calls.model.PreferencesCallHistoryStore
+import com.qvoste.qtalk.ui.calls.model.PreferencesPresenceStatusStore
+import com.qvoste.qtalk.ui.calls.model.PreferencesUiPreferencesStore
 import com.qvoste.qtalk.ui.calls.model.matchesCallNumber
 import com.qvoste.qtalk.ui.calls.theme.qTalkWindowIcon
 import com.qvoste.qtalk.ui.calls.theme.qTalkTrayIcon
@@ -136,6 +138,16 @@ fun main(args: Array<String>) {
         val callHistoryStore = remember { PreferencesCallHistoryStore() }
         val contactDatabaseService = remember { GoogleSheetsContactDatabaseService() }
         val employeePresenceService = remember { GoogleSheetsEmployeePresenceService() }
+        val presenceStatusStore = remember { PreferencesPresenceStatusStore() }
+        val uiPreferencesStore = remember { PreferencesUiPreferencesStore() }
+        remember {
+            com.qvoste.qtalk.support.AppLog.sink = { level, message ->
+                java.util.logging.Logger.getLogger("com.qvoste.qtalk").log(
+                    if (level == "WARNING") java.util.logging.Level.WARNING else java.util.logging.Level.INFO,
+                    message
+                )
+            }
+        }
         val themeStore = remember { PreferencesThemeStore() }
         val appVersion = remember {
             QTalkBuildInfo.VERSION
@@ -448,6 +460,8 @@ fun main(args: Array<String>) {
                         contactNoteStore = contactNoteStore,
                         callHistoryStore = callHistoryStore,
                         employeePresenceService = employeePresenceService,
+                        presenceStatusStore = presenceStatusStore,
+                        uiPreferencesStore = uiPreferencesStore,
                         themeMode = themeMode,
                         onThemeModeChange = { selected ->
                             themeStore.save(selected)

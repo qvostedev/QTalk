@@ -19,6 +19,11 @@ import com.qvoste.qtalk.ui.calls.model.transferCodeFor
 import com.qvoste.qtalk.ui.calls.model.EmployeePresenceService
 import com.qvoste.qtalk.ui.calls.model.DisabledEmployeePresenceService
 import com.qvoste.qtalk.ui.calls.model.EmployeeStatus
+import com.qvoste.qtalk.ui.calls.model.InMemoryPresenceStatusStore
+import com.qvoste.qtalk.ui.calls.model.PresenceStatusStore
+import com.qvoste.qtalk.ui.calls.model.InMemoryUiPreferencesStore
+import com.qvoste.qtalk.ui.calls.model.UiPreferencesStore
+import com.qvoste.qtalk.support.AppLog
 import com.qvoste.qtalk.ui.calls.model.latestFrom
 import com.qvoste.qtalk.ui.calls.model.classifyForAccount
 import com.qvoste.qtalk.voip.SipAccount
@@ -48,7 +53,9 @@ class CallsViewModel(
     private val contactDatabaseService: ContactDatabaseService,
     private val contactNoteStore: ContactNoteStore,
     private val callHistoryStore: CallHistoryStore,
-    private val employeePresenceService: EmployeePresenceService = DisabledEmployeePresenceService
+    private val employeePresenceService: EmployeePresenceService = DisabledEmployeePresenceService,
+    private val presenceStatusStore: PresenceStatusStore = InMemoryPresenceStatusStore(),
+    private val uiPreferencesStore: UiPreferencesStore = InMemoryUiPreferencesStore()
 ) {
     val registrationState = voipEngine.registrationState
     val registrationMessage = voipEngine.registrationMessage
@@ -63,6 +70,12 @@ class CallsViewModel(
     private val knownEmployeeStatuses = MutableStateFlow<Map<String, EmployeeStatus>>(emptyMap())
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
+    private val _ownStatus = MutableStateFlow(
+        presenceStatusStore.load()?.takeIf(EmployeeStatus::manualChoice) ?: EmployeeStatus.AVAILABLE
+    )
+    val ownStatus = _ownStatus.asStateFlow()
+    private val _autoPinOwnDepartment = MutableStateFlow(uiPreferencesStore.autoPinOwnDepartment())
+    val autoPinOwnDepartment = _autoPinOwnDepartment.asStateFlow()
     private val savedAccount = accountStore.load()
     private val _accountNumber = MutableStateFlow(savedAccount?.username?.trim().orEmpty())
     val accountNumber = _accountNumber.asStateFlow()
@@ -122,7 +135,7 @@ class CallsViewModel(
         scope.launch {
             callStatus.collectLatest { status ->
                 if (registrationState.value == RegistrationState.REGISTERED) {
-                    publishPresence(if (status.state.isInProgress) EmployeeStatus.BUSY else EmployeeStatus.AVAILABLE)
+                    publishPresence(if (status.state.isInProgress) EmployeeStatus.BUSY else _ownStatus.value)
                 }
                 if (status.state == com.qvoste.qtalk.voip.CallState.INCOMING) {
                     val startedAt = status.startedAtEpochMillis.takeIf { it > 0L }
@@ -224,7 +237,24 @@ class CallsViewModel(
     fun retryRegistration() = execute { voipEngine.retryRegistration() }
     fun editSipAccount() { _authenticationRequired.value = true }
     fun declineCall() = execute { voipEngine.declineCall() }
-    fun hangUp() = execute { voipEngine.hangUp() }
+    /**
+     * Выход не должен ждать чужих команд: зависший handoff держал мьютекс и
+     * глотал клик, из-за этого "не могу выйти из конференции". Если штатный
+     * hang-up падает — рвём все ноги.
+     */
+    fun hangUp() {
+        scope.launch {
+            try {
+                voipEngine.hangUp()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppLog.warn("Hang up failed, forcing: ${error.message ?: error::class.simpleName}")
+                runCatching { voipEngine.forceHangUp() }
+                    .onFailure { failure -> AppLog.warn("Force hang up failed: ${failure.message}") }
+            }
+        }
+    }
     fun inviteConferenceParticipant(number: String) = execute {
         voipEngine.inviteConferenceParticipant(dialablePhoneNumber(number))
     }
@@ -290,6 +320,12 @@ class CallsViewModel(
     fun setSpeakerVolume(value: Float) = scope.launch {
         voipEngine.setSpeakerVolume(value)
     }
+
+    fun setAudioProcessing(processing: com.qvoste.qtalk.voip.AudioProcessing) = execute {
+        voipEngine.setAudioProcessing(processing)
+    }
+    fun startMicrophoneTest() = execute { voipEngine.startMicrophoneTest() }
+    fun stopMicrophoneTest() = execute { voipEngine.stopMicrophoneTest() }
 
     fun setRingtoneVolume(value: Float) = execute {
         voipEngine.setRingtoneVolume(value)
@@ -481,7 +517,23 @@ class CallsViewModel(
     }
 
     private fun currentPresenceStatus(): EmployeeStatus =
-        if (callStatus.value.state.isInProgress) EmployeeStatus.BUSY else EmployeeStatus.AVAILABLE
+        if (callStatus.value.state.isInProgress) EmployeeStatus.BUSY else _ownStatus.value
+
+    fun setOwnStatus(status: EmployeeStatus) {
+        if (!status.manualChoice) return
+        _ownStatus.value = status
+        presenceStatusStore.save(status)
+        val extension = _accountNumber.value.filter(Char::isDigit)
+        if (extension.isNotBlank()) applyPresence(mapOf(extension to status))
+        scope.launch {
+            if (registrationState.value == RegistrationState.REGISTERED) publishPresence(currentPresenceStatus(), force = true)
+        }
+    }
+
+    fun setAutoPinOwnDepartment(enabled: Boolean) {
+        _autoPinOwnDepartment.value = enabled
+        uiPreferencesStore.saveAutoPinOwnDepartment(enabled)
+    }
 
     private suspend fun publishPresence(status: EmployeeStatus, force: Boolean = false) {
         val extension = _accountNumber.value.filter(Char::isDigit)
@@ -496,8 +548,9 @@ class CallsViewModel(
                 lastPublishedStatus = status
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // A failed publication is retried by the next heartbeat.
+                AppLog.warn("Presence publish failed: ${error.message ?: error::class.simpleName}")
             }
         }
     }
@@ -514,8 +567,9 @@ class CallsViewModel(
             applyPresence(statuses)
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // Keep the last known statuses during a temporary network failure.
+            AppLog.warn("Presence refresh failed: ${error.message ?: error::class.simpleName}")
         }
     }
 

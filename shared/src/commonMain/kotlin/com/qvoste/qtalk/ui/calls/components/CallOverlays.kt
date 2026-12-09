@@ -151,9 +151,9 @@ internal fun ActiveCallOverlay(
             Text(uiText("${formatPhoneNumber(number)}  •  Личная линия"), color = TextSecondary, fontSize = 16.sp)
             Spacer(Modifier.height(20.dp))
             Text(formatDuration(seconds), color = TextSecondary, fontSize = 18.sp)
-            (conferenceError ?: conference.message.takeIf(String::isNotBlank))?.let {
+            conference.message.takeIf(String::isNotBlank)?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(uiText(it), color = Danger, fontSize = 12.sp, modifier = Modifier.widthIn(max = 480.dp))
+                Text(uiText(it), color = TextSecondary, fontSize = 12.sp, modifier = Modifier.widthIn(max = 480.dp))
             }
             Spacer(Modifier.height(20.dp))
 

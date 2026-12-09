@@ -26,5 +26,15 @@ data class AudioSettings(
     val ringtoneVolume: Float = 0.5f,
     val ringtones: List<RingtoneInfo> = QTalkRingtones,
     val selectedRingtoneId: String = QTalkRingtones.first().id,
-    val previewRingtoneId: String? = null
+    val previewRingtoneId: String? = null,
+    val processing: AudioProcessing = AudioProcessing(),
+    val microphoneLevel: Float = 0f,
+    val microphoneTesting: Boolean = false
+)
+
+data class AudioProcessing(
+    val echoCancellation: Boolean = true,
+    val noiseSuppression: Boolean = true,
+    val agc: Boolean = true,
+    val echoLimiter: Boolean = false
 )

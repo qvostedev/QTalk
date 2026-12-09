@@ -67,15 +67,25 @@ private fun String.withoutBranchAddress(): String = replace(
 
 enum class ContactSource { LEGACY, DIRECTORY, LOCAL }
 
-enum class EmployeeStatus(val sheetValue: String) {
-    AVAILABLE("Доступен"),
-    BUSY("Занят"),
-    OFFLINE("Не в сети");
+enum class EmployeeStatus(val sheetValue: String, val label: String) {
+    AVAILABLE("Доступен", "На рабочем месте"),
+    AWAY("Отошёл", "Отошёл"),
+    BUSY("Занят", "Занят"),
+    OFFLINE("Не в сети", "Не в сети");
+
+    val manualChoice: Boolean get() = this == AVAILABLE || this == AWAY
 
     companion object {
-        fun fromSheet(value: String): EmployeeStatus = entries.firstOrNull {
-            it.sheetValue.equals(value.trim(), ignoreCase = true)
-        } ?: OFFLINE
+        fun fromSheet(value: String): EmployeeStatus {
+            val normalized = value.trim()
+            return when {
+                normalized.equals(AWAY.sheetValue, ignoreCase = true) ||
+                    normalized.equals("отошел", ignoreCase = true) -> AWAY
+                normalized.equals(AVAILABLE.sheetValue, ignoreCase = true) ||
+                    normalized.equals("на рабочем месте", ignoreCase = true) -> AVAILABLE
+                else -> entries.firstOrNull { it.sheetValue.equals(normalized, ignoreCase = true) } ?: OFFLINE
+            }
+        }
     }
 }
 
