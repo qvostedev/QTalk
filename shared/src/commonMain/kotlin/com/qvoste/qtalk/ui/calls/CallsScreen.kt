@@ -561,9 +561,15 @@ private fun CallsContent(
     val notificationsListState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     val scrollDensity = LocalDensity.current
-    val ownDepartment = contacts.firstOrNull { it.number == accountNumber }?.department.orEmpty()
+    val ownNormalizedNumber = accountNumber.normalizedContactNumber()
+    val ownDepartment = contacts.firstOrNull {
+        ownNormalizedNumber.isNotBlank() && it.number.normalizedContactNumber() == ownNormalizedNumber
+    }?.department.orEmpty()
     val autoPinnedNumbers = if (autoPinOwnDepartment && ownDepartment.isNotBlank()) {
-        contacts.filter { it.department.equals(ownDepartment, ignoreCase = true) }
+        contacts.filter {
+            it.department.equals(ownDepartment, ignoreCase = true) &&
+                (ownNormalizedNumber.isBlank() || it.number.normalizedContactNumber() != ownNormalizedNumber)
+        }
             .map { it.number.normalizedContactNumber() }
             .toSet()
     } else emptySet()
@@ -737,6 +743,7 @@ private fun CallsContent(
                     contacts = contacts,
                     autoPinOwnDepartment = autoPinOwnDepartment,
                     ownDepartment = ownDepartment,
+                    ownNumber = accountNumber,
                     historyListState = historyListState,
                     history = history,
                     selectedFilter = callsFilter,
@@ -783,6 +790,7 @@ private fun CallsContent(
                     contacts = contacts,
                     autoPinOwnDepartment = autoPinOwnDepartment,
                     ownDepartment = ownDepartment,
+                    ownNumber = accountNumber,
                     contactListState = contactListState,
                     onAddContact = {
                         editingContact = null
@@ -897,6 +905,7 @@ private fun CallsContent(
                     onOpenUpdate = { section = AppSection.SETTINGS },
                     autoPinOwnDepartment = autoPinOwnDepartment,
                     ownDepartment = ownDepartment,
+                    ownNumber = accountNumber,
                     storageError = notificationStorageError,
                     listState = notificationsListState
                 )
@@ -1112,6 +1121,7 @@ private fun CallsHome(
     contacts: List<Contact>,
     autoPinOwnDepartment: Boolean,
     ownDepartment: String,
+    ownNumber: String = "",
     history: List<HistoryItem>,
     historyListState: LazyListState,
     onAddContact: () -> Unit,
@@ -1162,6 +1172,7 @@ private fun CallsHome(
             contacts = contacts,
             autoPinOwnDepartment = autoPinOwnDepartment,
             ownDepartment = ownDepartment,
+            ownNumber = ownNumber,
             compact = compact,
             trailingText = "Все  ›",
             onTrailingClick = onShowAllContacts,
@@ -1328,10 +1339,15 @@ private fun FavoriteItem(
 private fun pinnedContacts(
     contacts: List<Contact>,
     autoPinOwnDepartment: Boolean,
-    ownDepartment: String
-): List<Contact> = contacts.filter {
-    it.favorite || (autoPinOwnDepartment && ownDepartment.isNotBlank() &&
-        it.department.equals(ownDepartment, ignoreCase = true))
+    ownDepartment: String,
+    ownNumber: String = ""
+): List<Contact> {
+    val normalizedOwn = ownNumber.normalizedContactNumber()
+    return contacts.filter {
+        it.favorite || (autoPinOwnDepartment && ownDepartment.isNotBlank() &&
+            it.department.equals(ownDepartment, ignoreCase = true) &&
+            (normalizedOwn.isBlank() || it.number.normalizedContactNumber() != normalizedOwn))
+    }
 }
 
 @Composable
@@ -1345,7 +1361,8 @@ internal fun FavoritesSection(
     canTransfer: Boolean,
     onTransferEmployee: (Contact) -> Unit,
     autoPinOwnDepartment: Boolean = false,
-    ownDepartment: String = ""
+    ownDepartment: String = "",
+    ownNumber: String = ""
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(uiText("Избранное"), color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -1367,7 +1384,7 @@ internal fun FavoritesSection(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(gap)
         ) {
-            pinnedContacts(contacts, autoPinOwnDepartment, ownDepartment).forEach { contact ->
+            pinnedContacts(contacts, autoPinOwnDepartment, ownDepartment, ownNumber).forEach { contact ->
                 FavoriteItem(contact, canTransfer, onTransferEmployee) { onSelectContact(contact) }
             }
             Column(
@@ -1576,7 +1593,8 @@ private fun SipSettings(
             canTransfer = canTransfer,
             onTransferEmployee = onTransferEmployee,
             autoPinOwnDepartment = autoPinOwnDepartment,
-            ownDepartment = ownDepartment
+            ownDepartment = ownDepartment,
+            ownNumber = accountNumber
         )
         Spacer(Modifier.height(if (compact) 28.dp else 32.dp))
         LazyColumn(
@@ -2434,6 +2452,7 @@ private fun ContactsSection(
     contacts: List<Contact>,
     autoPinOwnDepartment: Boolean,
     ownDepartment: String,
+    ownNumber: String = "",
     contactListState: LazyListState,
     onAddContact: () -> Unit,
     onSelectContact: (Contact) -> Unit,
@@ -2475,8 +2494,9 @@ private fun ContactsSection(
             contacts = contacts,
             autoPinOwnDepartment = autoPinOwnDepartment,
             ownDepartment = ownDepartment,
+            ownNumber = ownNumber,
             compact = compact,
-            trailingText = "${pinnedContacts(contacts, autoPinOwnDepartment, ownDepartment).size} контактов",
+            trailingText = "${pinnedContacts(contacts, autoPinOwnDepartment, ownDepartment, ownNumber).size} контактов",
             onTrailingClick = {},
             onSelectContact = onSelectContact,
             onAddContact = onAddContact,

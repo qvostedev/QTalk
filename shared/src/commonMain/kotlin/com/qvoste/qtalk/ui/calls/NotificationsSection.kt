@@ -58,6 +58,7 @@ internal fun NotificationsSection(
     storageError: String? = null,
     autoPinOwnDepartment: Boolean = false,
     ownDepartment: String = "",
+    ownNumber: String = "",
     listState: LazyListState = rememberLazyListState()
 ) {
     var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -104,7 +105,7 @@ internal fun NotificationsSection(
         FavoritesSection(
             contacts, compact, "Все  ›", onShowAllContacts, onSelectContact,
             onAddContact, canTransfer, onTransferEmployee,
-            autoPinOwnDepartment, ownDepartment
+            autoPinOwnDepartment, ownDepartment, ownNumber
         )
         Spacer(Modifier.height(if (compact) 28.dp else 32.dp))
         storageError?.let {
