@@ -481,6 +481,7 @@ class LinphoneVoipEngine : VoipEngine {
             initialTransports.tcpPort = 0
             initialTransports.tlsPort = 0
             check(core.setTransports(initialTransports) == 0) { "Не удалось подготовить SIP-транспорт" }
+            applyNativeAudioProcessing(core, storedAudioProcessing())
             val startResult = core.start()
             if (startResult != 0) {
                 core.removeListener(coreListener)
@@ -1641,13 +1642,11 @@ class LinphoneVoipEngine : VoipEngine {
 
     private fun applyAudioProcessing(processing: AudioProcessing) {
         if (!coreStarted) return
-        core.setEchoCancellationEnabled(processing.echoCancellation)
-        core.setNoiseSuppressionEnabled(processing.noiseSuppression)
-        core.setAgcEnabled(processing.agc)
-        core.setEchoLimiterEnabled(processing.echoLimiter)
+        applyNativeAudioProcessing(core, processing)
         diagnostic(
             "audio_processing",
-            reason = "echoCancellation=${processing.echoCancellation} noiseSuppression=${processing.noiseSuppression} " +
+            reason = "ecFilter=${core.echoCancellerFilterName.orEmpty()} " +
+                "echoCancellation=${processing.echoCancellation} noiseSuppression=${processing.noiseSuppression} " +
                 "agc=${processing.agc} echoLimiter=${processing.echoLimiter}"
         )
     }
