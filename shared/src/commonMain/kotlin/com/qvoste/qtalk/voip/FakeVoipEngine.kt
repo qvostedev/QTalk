@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-// Оставлен в качестве заглушки
 class FakeVoipEngine : VoipEngine {
     private val _registrationState = MutableStateFlow(RegistrationState.DISCONNECTED)
     override val registrationState: StateFlow<RegistrationState> = _registrationState.asStateFlow()
@@ -64,8 +63,6 @@ class FakeVoipEngine : VoipEngine {
     override suspend fun setSpeakerVolume(value: Float) {
         _audioSettings.value = _audioSettings.value.copy(speakerVolume = value.coerceIn(0f, 1f))
     }
-
-
 
     override suspend fun setRingtoneVolume(value: Float) {
         _audioSettings.value = _audioSettings.value.copy(ringtoneVolume = value.coerceIn(0f, 1f))

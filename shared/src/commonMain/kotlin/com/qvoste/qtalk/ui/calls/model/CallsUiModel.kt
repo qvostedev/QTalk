@@ -131,7 +131,6 @@ internal fun Contact.latestFrom(contacts: List<Contact>): Contact? = contacts.fi
     }
 }
 
-// Пара цветов аватара стабильно вычисляется из имени или номера.
 internal fun avatarGradientFor(value: String): List<Color> {
     val gradients = listOf(
         listOf(Color(0xFF17376B), Color(0xFF416FC9)),
@@ -153,7 +152,6 @@ internal fun initialsForName(name: String): String {
         .ifBlank { "?" }
 }
 
-// Храним Telegram в одном читаемом формате.
 internal fun normalizeTelegramInput(value: String): String {
     val username = value.trim()
         .removePrefix("https://t.me/")

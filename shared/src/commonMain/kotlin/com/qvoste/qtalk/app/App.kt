@@ -58,7 +58,6 @@ fun App(
     externalDialRequest: ExternalDialRequest? = null,
     onExternalDialRequestConsumed: (Long) -> Unit = {}
 ) {
-    // Запускаем VoIP-движок один раз на всё время жизни приложения.
     LaunchedEffect(voipEngine) {
         voipEngine.start()
     }

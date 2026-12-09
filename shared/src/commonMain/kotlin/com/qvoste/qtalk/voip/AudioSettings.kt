@@ -22,7 +22,6 @@ data class AudioSettings(
     val selectedOutputDeviceId: String? = null,
     val microphoneSensitivity: Float = .5f,
     val speakerVolume: Float = 1f,
-
     val ringtoneVolume: Float = 0.5f,
     val ringtones: List<RingtoneInfo> = QTalkRingtones,
     val selectedRingtoneId: String = QTalkRingtones.first().id,

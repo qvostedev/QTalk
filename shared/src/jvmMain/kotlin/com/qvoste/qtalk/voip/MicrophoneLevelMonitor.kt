@@ -14,9 +14,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/**
- * Уровень с устройства захвата по умолчанию, независимо от Linphone.
- */
 internal class MicrophoneLevelMonitor(private val scope: CoroutineScope) {
     private val logger = Logger.getLogger(MicrophoneLevelMonitor::class.java.name)
     private val format = AudioFormat(16_000f, 16, 1, true, false)

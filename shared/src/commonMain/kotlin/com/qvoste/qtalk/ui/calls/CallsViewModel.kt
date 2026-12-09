@@ -237,11 +237,6 @@ class CallsViewModel(
     fun retryRegistration() = execute { voipEngine.retryRegistration() }
     fun editSipAccount() { _authenticationRequired.value = true }
     fun declineCall() = execute { voipEngine.declineCall() }
-    /**
-     * Выход не должен ждать чужих команд: зависший handoff держал мьютекс и
-     * глотал клик, из-за этого "не могу выйти из конференции". Если штатный
-     * hang-up падает — рвём все ноги.
-     */
     fun hangUp() {
         scope.launch {
             try {
@@ -549,7 +544,6 @@ class CallsViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                // A failed publication is retried by the next heartbeat.
                 AppLog.warn("Presence publish failed: ${error.message ?: error::class.simpleName}")
             }
         }
@@ -568,7 +562,6 @@ class CallsViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            // Keep the last known statuses during a temporary network failure.
             AppLog.warn("Presence refresh failed: ${error.message ?: error::class.simpleName}")
         }
     }

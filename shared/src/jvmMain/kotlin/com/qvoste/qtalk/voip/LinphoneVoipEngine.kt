@@ -64,7 +64,6 @@ class LinphoneVoipEngine : VoipEngine {
         factory.createCore(null, null, null)
     }
 
-    // Один отдельный поток и все операции с Core выполняются только через него.
     private val linphoneDispatcher: CoroutineDispatcher =
         Executors
             .newSingleThreadExecutor { runnable ->
@@ -1552,8 +1551,6 @@ class LinphoneVoipEngine : VoipEngine {
         _microphoneLevel.value = 0f
         _audioSettings.value = _audioSettings.value.copy(microphoneTesting = false, microphoneLevel = 0f)
     }
-
-
 
     override suspend fun setRingtoneVolume(value: Float) = withContext(linphoneDispatcher) {
         val normalized = value.coerceIn(0f, 1f)
