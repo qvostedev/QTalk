@@ -4,14 +4,15 @@ const EXTENSION_COLUMN = 6;
 const STATUS_COLUMN = 9;
 const UPDATED_COLUMN = 10;
 const OFFLINE_AFTER_MS = 150000;
-const ALLOWED_STATUSES = ['Доступен', 'Занят', 'Не в сети'];
+const ALLOWED_STATUSES = ['Доступен', 'Отошёл', 'Занят', 'Не в сети'];
 
 function doPost(event) {
   if (event.parameter.action === 'roomSync' || event.parameter.action === 'roomClose') {
     return roomRequest(event.parameter);
   }
   const extension = String(event.parameter.extension || '').replace(/\D/g, '');
-  const status = String(event.parameter.status || '');
+  const rawStatus = String(event.parameter.status || '').trim();
+  const status = rawStatus === 'Отошел' ? 'Отошёл' : rawStatus;
   if (!extension || ALLOWED_STATUSES.indexOf(status) === -1) {
     return textResponse('invalid request');
   }

@@ -44,7 +44,10 @@ class GoogleSheetsEmployeePresenceService(
             check(connection.responseCode in 200..299) {
                 "Сервис статусов вернул HTTP ${connection.responseCode}"
             }
-            connection.inputStream.close()
+            val responseBody = connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText().trim() }
+            check(responseBody.equals("ok", ignoreCase = true)) {
+                "Сервис статусов отклонил обновление: $responseBody"
+            }
         } finally {
             connection.disconnect()
         }
