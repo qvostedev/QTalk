@@ -57,6 +57,7 @@ internal fun Sidebar(
     ownStatus: EmployeeStatus = EmployeeStatus.OFFLINE,
     connection: TelephonyConnection = TelephonyConnection.CONNECTED,
     hasNotifications: Boolean = false,
+    inActiveRoom: Boolean = false,
     onAccountClick: () -> Unit = {},
     onSelect: (AppSection) -> Unit
 ) {
@@ -110,10 +111,11 @@ internal fun Sidebar(
                 if (!compact) SectionLabel("ОСНОВНОЕ")
                 NavItem(AppSection.CALLS, selected, compact, onSelect, modifier = navPosition(AppSection.CALLS))
                 NavItem(AppSection.CONTACTS, selected, compact, onSelect, modifier = navPosition(AppSection.CONTACTS))
+                NavItem(AppSection.ROOMS, selected, compact, onSelect, showBadge = inActiveRoom, badgeColor = Online, modifier = navPosition(AppSection.ROOMS))
                 Spacer(Modifier.height(if (compact) 8.dp else 22.dp))
                 if (!compact) SectionLabel("СИСТЕМА")
                 NavItem(AppSection.SETTINGS, selected, compact, onSelect, modifier = navPosition(AppSection.SETTINGS))
-                NavItem(AppSection.NOTIFICATIONS, selected, compact, onSelect, hasNotifications, navPosition(AppSection.NOTIFICATIONS))
+                NavItem(AppSection.NOTIFICATIONS, selected, compact, onSelect, showBadge = hasNotifications, modifier = navPosition(AppSection.NOTIFICATIONS))
             }
             navCenters[selected]?.let { target ->
                 val center by animateFloatAsState(target, tween(260), label = "sidebarIndicator")
@@ -201,6 +203,7 @@ private fun NavItem(
     compact: Boolean,
     onSelect: (AppSection) -> Unit,
     showBadge: Boolean = false,
+    badgeColor: Color = Danger,
     modifier: Modifier = Modifier
 ) {
     val active = section == selected
@@ -249,7 +252,7 @@ private fun NavItem(
             }
             if (showBadge) {
                 Spacer(Modifier.width(if (compact) 2.dp else 8.dp))
-                Box(Modifier.size(7.dp).background(Danger, CircleShape))
+                Box(Modifier.size(7.dp).background(badgeColor, CircleShape))
             }
             Spacer(Modifier.weight(1f))
         }

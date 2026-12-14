@@ -122,7 +122,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
+import com.qvoste.qtalk.modules.ModulesScreen
+import com.qvoste.qtalk.modules.QTalkModuleInfo
 import com.qvoste.qtalk.ui.calls.model.formatPhoneNumber
+import com.qvoste.qtalk.ui.calls.model.VoiceRoom
 import com.qvoste.qtalk.voip.CallState
 import com.qvoste.qtalk.voip.TelephonyConnection
 import com.qvoste.qtalk.voip.ConferenceStatus
@@ -133,12 +136,14 @@ import com.qvoste.qtalk.voip.AudioSettings
 import com.qvoste.qtalk.voip.AudioProcessing
 import com.qvoste.qtalk.voip.RingtoneInfo
 import com.qvoste.qtalk.voip.RegistrationState
+import com.qvoste.qtalk.voip.ScreenFrame
 import com.qvoste.qtalk.voip.SipAccount
 import com.qvoste.qtalk.voip.SipTransport
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.DrawableResource
 import qtalk.shared.generated.resources.Res
 import qtalk.shared.generated.resources.icon_calls
+import qtalk.shared.generated.resources.icon_rooms
 import qtalk.shared.generated.resources.icon_history_missed
 import qtalk.shared.generated.resources.icon_history_outgoing
 import qtalk.shared.generated.resources.icon_history_incoming
@@ -161,6 +166,7 @@ import qtalk.shared.generated.resources.icon_settings_about
 import qtalk.shared.generated.resources.icon_settings_database
 import qtalk.shared.generated.resources.icon_settings_headphones
 import qtalk.shared.generated.resources.icon_settings_logout
+import qtalk.shared.generated.resources.icon_settings_modules
 import qtalk.shared.generated.resources.icon_settings_microphone
 import qtalk.shared.generated.resources.icon_settings_ringtone
 import qtalk.shared.generated.resources.icon_settings_volume_high
@@ -221,6 +227,12 @@ fun CallsScreen(
     val contacts by viewModel.contacts.collectAsState()
     val contactNotes by viewModel.contactNotes.collectAsState()
     val callHistory by viewModel.callHistory.collectAsState()
+    val rooms by viewModel.rooms.collectAsState()
+    val activeRoomId by viewModel.activeRoomId.collectAsState()
+    val roomMicrophoneMuted by viewModel.roomMicrophoneMuted.collectAsState()
+    val roomDeafened by viewModel.roomDeafened.collectAsState()
+    val roomScreenSharing by viewModel.roomScreenSharing.collectAsState()
+    val modules by viewModel.modules.collectAsState()
     val contactDatabaseState by viewModel.contactDatabaseState.collectAsState()
 
     if (authenticationRequired) {
@@ -300,7 +312,34 @@ fun CallsScreen(
         onDeleteContactNote = viewModel::deleteContactNote,
         onSaveContactDatabaseUrl = viewModel::saveContactDatabaseUrl,
         onSyncContactDatabase = viewModel::syncContactDatabase,
-        onDisconnectContactDatabase = viewModel::disconnectContactDatabase
+        onDisconnectContactDatabase = viewModel::disconnectContactDatabase,
+        rooms = rooms,
+        activeRoomId = activeRoomId,
+        roomMicrophoneMuted = roomMicrophoneMuted,
+        roomDeafened = roomDeafened,
+        roomScreenSharing = roomScreenSharing,
+        roomScreenFrameFlow = viewModel.roomScreenFrame,
+        activeNativeViewerHandleFlow = viewModel.activeNativeViewerHandle,
+        onCreateRoom = { name, description, maxParticipants, isPrivate ->
+            viewModel.createRoom(name, description, maxParticipants, isPrivate)
+        },
+        onUpdateRoom = viewModel::updateRoom,
+        onDeleteRoom = viewModel::deleteRoom,
+        onJoinRoom = viewModel::joinRoom,
+        onLeaveRoom = viewModel::leaveRoom,
+        onToggleRoomMicrophone = viewModel::toggleRoomMicrophone,
+        onToggleRoomDeafen = viewModel::toggleRoomDeafen,
+        onToggleRoomScreenShare = viewModel::toggleRoomScreenShare,
+        onSetRoomParticipantVolume = viewModel::setRoomParticipantVolume,
+        onToggleRoomParticipantLocalMute = viewModel::toggleRoomParticipantLocalMute,
+        onToggleRoomParticipantServerMute = viewModel::toggleRoomParticipantServerMute,
+        onToggleRoomModerator = viewModel::toggleRoomModerator,
+        onKickRoomParticipant = viewModel::kickRoomParticipant,
+        onAddRoomParticipant = viewModel::addRoomParticipant,
+        modules = modules,
+        onInstallModule = viewModel::installModule,
+        onToggleModuleEnabled = viewModel::setModuleEnabled,
+        onUninstallModule = viewModel::uninstallModule
     )
 }
 
@@ -520,7 +559,33 @@ private fun CallsContent(
     onDeleteContactNote: (ContactNote) -> Unit,
     onSaveContactDatabaseUrl: (String) -> Unit,
     onSyncContactDatabase: () -> Unit,
-    onDisconnectContactDatabase: () -> Unit
+    onDisconnectContactDatabase: () -> Unit,
+    rooms: List<VoiceRoom> = emptyList(),
+    activeRoomId: String? = null,
+    roomMicrophoneMuted: Boolean = false,
+    roomDeafened: Boolean = false,
+    roomScreenSharing: Boolean = false,
+    roomScreenFrame: ScreenFrame? = null,
+    roomScreenFrameFlow: kotlinx.coroutines.flow.StateFlow<ScreenFrame?>? = null,
+    activeNativeViewerHandleFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    onCreateRoom: (String, String, Int, Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateRoom: (String, String, String, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onDeleteRoom: (String) -> Unit = {},
+    onJoinRoom: (String) -> Unit = {},
+    onLeaveRoom: () -> Unit = {},
+    onToggleRoomMicrophone: () -> Unit = {},
+    onToggleRoomDeafen: () -> Unit = {},
+    onToggleRoomScreenShare: () -> Unit = {},
+    onSetRoomParticipantVolume: (String, String, Float) -> Unit = { _, _, _ -> },
+    onToggleRoomParticipantLocalMute: (String, String) -> Unit = { _, _ -> },
+    onToggleRoomParticipantServerMute: (String, String) -> Unit = { _, _ -> },
+    onToggleRoomModerator: (String, String) -> Unit = { _, _ -> },
+    onKickRoomParticipant: (String, String) -> Unit = { _, _ -> },
+    onAddRoomParticipant: (String, Contact) -> Unit = { _, _ -> },
+    modules: List<QTalkModuleInfo> = emptyList(),
+    onInstallModule: (String) -> Unit = {},
+    onToggleModuleEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onUninstallModule: (String) -> Unit = {}
 ) {
     var section by rememberSaveable { mutableStateOf(AppSection.CALLS) }
     var callsFilter by rememberSaveable { mutableStateOf(CallFilter.ALL) }
@@ -556,6 +621,7 @@ private fun CallsContent(
     }
     var notificationOutageActive by remember { mutableStateOf(false) }
     val historyListState = rememberLazyListState()
+    val roomsListState = rememberLazyListState()
     val contactListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
     val notificationsListState = rememberLazyListState()
@@ -662,6 +728,7 @@ private fun CallsContent(
                 ) return@onPreviewKeyEvent false
                 val target = when (section) {
                     AppSection.CALLS -> historyListState
+                    AppSection.ROOMS -> roomsListState
                     AppSection.CONTACTS -> contactListState
                     AppSection.SETTINGS -> settingsListState
                     AppSection.NOTIFICATIONS -> notificationsListState
@@ -725,6 +792,7 @@ private fun CallsContent(
                 ownStatus = ownStatus,
                 connection = connection,
                 hasNotifications = hasUnreadUpdate,
+                inActiveRoom = activeRoomId != null,
                 onAccountClick = { sidebarAccountOpen = true },
                 onSelect = {
                     searchFocused = false
@@ -781,6 +849,54 @@ private fun CallsContent(
                     search = searchQuery,
                     onSearchChange = { searchQuery = it },
                     searchFocusRequester = searchFocusRequester
+                )
+                AppSection.ROOMS -> RoomsSection(
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                    rooms = rooms,
+                    activeRoomId = activeRoomId,
+                    ownNumber = accountNumber,
+                    contacts = contacts,
+                    microphoneMuted = roomMicrophoneMuted,
+                    deafened = roomDeafened,
+                    screenSharing = roomScreenSharing,
+                    screenFrame = roomScreenFrame,
+                    screenFrameFlow = roomScreenFrameFlow,
+                    activeNativeViewerHandleFlow = activeNativeViewerHandleFlow,
+                    autoPinOwnDepartment = autoPinOwnDepartment,
+                    ownDepartment = ownDepartment,
+                    onShowAllContacts = { section = AppSection.CONTACTS },
+                    onSelectContact = {
+                        selectedContact = it
+                        number = formatPhoneNumber(it.number)
+                    },
+                    onAddContact = {
+                        section = AppSection.CONTACTS
+                        editingContact = null
+                        newContactInitialNumber = ""
+                        showAddContact = true
+                    },
+                    canTransfer = call.state == CallState.ACTIVE && conference.phase == ConferencePhase.NONE,
+                    onTransferEmployee = onTransferEmployee,
+                    search = searchQuery,
+                    onSearchChange = { searchQuery = it },
+                    onSearchFocusChange = { searchFocused = it },
+                    searchFocusRequester = searchFocusRequester,
+                    listState = roomsListState,
+                    onCreateRoom = onCreateRoom,
+                    onUpdateRoom = onUpdateRoom,
+                    onDeleteRoom = onDeleteRoom,
+                    onJoinRoom = onJoinRoom,
+                    onLeaveRoom = onLeaveRoom,
+                    onToggleMicrophone = onToggleRoomMicrophone,
+                    onToggleDeafen = onToggleRoomDeafen,
+                    onToggleScreenShare = onToggleRoomScreenShare,
+                    onSetParticipantVolume = onSetRoomParticipantVolume,
+                    onToggleParticipantLocalMute = onToggleRoomParticipantLocalMute,
+                    onToggleParticipantServerMute = onToggleRoomParticipantServerMute,
+                    onToggleModerator = onToggleRoomModerator,
+                    onKickParticipant = onKickRoomParticipant,
+                    onAddParticipant = onAddRoomParticipant
                 )
                 AppSection.CONTACTS -> ContactsSection(
                     selectedFilter = contactsFilter,
@@ -868,7 +984,11 @@ private fun CallsContent(
                     onSearchFocusChange = { searchFocused = it },
                     search = searchQuery,
                     onSearchChange = { searchQuery = it },
-                    searchFocusRequester = searchFocusRequester
+                    searchFocusRequester = searchFocusRequester,
+                    modules = modules,
+                    onInstallModule = onInstallModule,
+                    onToggleModuleEnabled = onToggleModuleEnabled,
+                    onUninstallModule = onUninstallModule
                 )
                 AppSection.NOTIFICATIONS -> NotificationsSection(
                     notifications = notifications,
@@ -1517,7 +1637,11 @@ private fun SipSettings(
     onSearchFocusChange: (Boolean) -> Unit,
     search: String,
     onSearchChange: (String) -> Unit,
-    searchFocusRequester: FocusRequester
+    searchFocusRequester: FocusRequester,
+    modules: List<QTalkModuleInfo> = emptyList(),
+    onInstallModule: (String) -> Unit = {},
+    onToggleModuleEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onUninstallModule: (String) -> Unit = {}
 ) {
     var showAccount by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
@@ -1526,6 +1650,18 @@ private fun SipSettings(
     var showSupport by remember { mutableStateOf(false) }
     if (showSupport) {
         SupportScreen(onBack = { showSupport = false }, modifier = modifier)
+        return
+    }
+    var showModules by remember { mutableStateOf(false) }
+    if (showModules) {
+        ModulesScreen(
+            modules = modules,
+            onInstall = onInstallModule,
+            onToggleEnabled = onToggleModuleEnabled,
+            onUninstall = onUninstallModule,
+            onBack = { showModules = false },
+            modifier = modifier
+        )
         return
     }
     var showInputDevices by remember { mutableStateOf(false) }
@@ -1754,6 +1890,13 @@ private fun SipSettings(
                 },
                 value = if (autoPinOwnDepartment) "Вкл" else "Выкл",
                 onClick = { onAutoPinOwnDepartmentChange(!autoPinOwnDepartment) }
+            )
+            SettingsActionRow(
+                icon = Res.drawable.icon_settings_modules,
+                title = "Модули",
+                subtitle = "Дополнительные возможности и кодеки",
+                value = "${modules.count(QTalkModuleInfo::isActive)}/${modules.size}",
+                onClick = { showModules = true }
             )
             SettingsActionRow(
                 icon = Res.drawable.icon_settings_about,
@@ -2718,7 +2861,7 @@ private fun ContactRow(
 }
 
 @Composable
-private fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
+internal fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = TextPrimary,
     unfocusedTextColor = TextPrimary,
     disabledTextColor = TextSecondary,
@@ -2736,6 +2879,7 @@ private fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
 
 internal fun sectionIcon(section: AppSection): DrawableResource = when (section) {
     AppSection.CALLS -> Res.drawable.icon_calls
+    AppSection.ROOMS -> Res.drawable.icon_rooms
     AppSection.CONTACTS -> Res.drawable.icon_contacts
     AppSection.SETTINGS -> Res.drawable.icon_settings
     AppSection.NOTIFICATIONS -> Res.drawable.icon_notifications

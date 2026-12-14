@@ -21,7 +21,10 @@
       nativeLibs = with pkgs; [
         libGL
         libx11
+        libxext
         libxv
+        wayland
+        ffmpeg.lib
         fontconfig
         freetype
         alsa-lib
@@ -50,6 +53,12 @@
           pkg-config
           gcc
           gdb
+          ffmpeg.dev
+          wayland
+          wayland-scanner
+          libx11
+          libxext
+          libGL
         ];
 
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath nativeLibs;

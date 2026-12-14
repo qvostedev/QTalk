@@ -39,3 +39,5 @@ service-account*.json
 
 # Local build evidence, not release sources
 /*_BUILD_REPORT.md
+
+native-screen/build/

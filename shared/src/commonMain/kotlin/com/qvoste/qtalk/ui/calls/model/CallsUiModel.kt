@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 internal enum class AppSection(val title: String) {
     CALLS("Звонки"),
     CONTACTS("Контакты"),
+    ROOMS("Комнаты"),
     SETTINGS("Настройки"),
     NOTIFICATIONS("Уведомления")
 }

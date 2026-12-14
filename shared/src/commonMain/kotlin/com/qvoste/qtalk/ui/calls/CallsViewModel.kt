@@ -23,12 +23,21 @@ import com.qvoste.qtalk.ui.calls.model.InMemoryPresenceStatusStore
 import com.qvoste.qtalk.ui.calls.model.PresenceStatusStore
 import com.qvoste.qtalk.ui.calls.model.InMemoryUiPreferencesStore
 import com.qvoste.qtalk.ui.calls.model.UiPreferencesStore
+import com.qvoste.qtalk.ui.calls.model.InMemoryRoomStore
+import com.qvoste.qtalk.ui.calls.model.RoomParticipant
+import com.qvoste.qtalk.ui.calls.model.RoomStore
+import com.qvoste.qtalk.ui.calls.model.VoiceRoom
+import com.qvoste.qtalk.ui.calls.model.defaultVoiceRooms
+import com.qvoste.qtalk.modules.InMemoryModuleManager
+import com.qvoste.qtalk.modules.ModuleManager
 import com.qvoste.qtalk.support.AppLog
 import com.qvoste.qtalk.ui.calls.model.latestFrom
 import com.qvoste.qtalk.ui.calls.model.classifyForAccount
 import com.qvoste.qtalk.voip.SipAccount
 import com.qvoste.qtalk.voip.SipAccountStore
 import com.qvoste.qtalk.voip.VoipEngine
+import com.qvoste.qtalk.voip.VoiceRoomEngine
+import com.qvoste.qtalk.voip.NoOpVoiceRoomEngine
 import com.qvoste.qtalk.voip.RegistrationState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +64,10 @@ class CallsViewModel(
     private val callHistoryStore: CallHistoryStore,
     private val employeePresenceService: EmployeePresenceService = DisabledEmployeePresenceService,
     private val presenceStatusStore: PresenceStatusStore = InMemoryPresenceStatusStore(),
-    private val uiPreferencesStore: UiPreferencesStore = InMemoryUiPreferencesStore()
+    private val uiPreferencesStore: UiPreferencesStore = InMemoryUiPreferencesStore(),
+    private val roomStore: RoomStore = InMemoryRoomStore(),
+    private val voiceRoomEngine: VoiceRoomEngine = NoOpVoiceRoomEngine,
+    private val moduleManager: ModuleManager = InMemoryModuleManager()
 ) {
     val registrationState = voipEngine.registrationState
     val registrationMessage = voipEngine.registrationMessage
@@ -91,6 +103,23 @@ class CallsViewModel(
         callHistoryStore.load().sortedByDescending(HistoryItem::startedAtEpochMillis)
     )
     val callHistory = _callHistory.asStateFlow()
+    private val _localRooms = MutableStateFlow(
+        roomStore.load().ifEmpty { defaultVoiceRooms(_accountNumber.value) }
+    )
+    private val _deletedRoomIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _rooms = MutableStateFlow(_localRooms.value)
+    val rooms = _rooms.asStateFlow()
+    private val _activeRoomId = MutableStateFlow<String?>(null)
+    val activeRoomId = _activeRoomId.asStateFlow()
+    private val _roomMicrophoneMuted = MutableStateFlow(false)
+    val roomMicrophoneMuted = _roomMicrophoneMuted.asStateFlow()
+    private val _roomDeafened = MutableStateFlow(false)
+    val roomDeafened = _roomDeafened.asStateFlow()
+    private val _roomScreenSharing = MutableStateFlow(false)
+    val roomScreenSharing = _roomScreenSharing.asStateFlow()
+    val roomScreenFrame = voiceRoomEngine.screenFrame
+    val activeNativeViewerHandle = voiceRoomEngine.activeNativeViewerHandle
+    val modules = moduleManager.modules
     private val savedContactDatabaseUrl = contactDatabaseService.loadSourceUrl()
     private val _contactDatabaseState = MutableStateFlow(
         ContactDatabaseState(
@@ -134,8 +163,12 @@ class CallsViewModel(
 
         scope.launch {
             callStatus.collectLatest { status ->
+                voiceRoomEngine.setAudioSuspended(status.state.isInProgress)
                 if (registrationState.value == RegistrationState.REGISTERED) {
                     publishPresence(if (status.state.isInProgress) EmployeeStatus.BUSY else _ownStatus.value)
+                }
+                if (status.state == com.qvoste.qtalk.voip.CallState.ACTIVE && _activeRoomId.value != null) {
+                    leaveRoom()
                 }
                 if (status.state == com.qvoste.qtalk.voip.CallState.INCOMING) {
                     val startedAt = status.startedAtEpochMillis.takeIf { it > 0L }
@@ -182,6 +215,38 @@ class CallsViewModel(
             while (true) {
                 if (employeePresenceService.enabled) refreshEmployeeStatuses()
                 delay(PRESENCE_SYNC_INTERVAL_MS)
+            }
+        }
+        val initialMe = ownRoomParticipant()
+        voiceRoomEngine.start(initialMe.number, initialMe.name, initialMe.avatarUrl, initialMe.telegram)
+        publishManagedRooms()
+        scope.launch {
+            voiceRoomEngine.remoteRooms.collectLatest { rebuildMergedRooms() }
+        }
+        scope.launch {
+            voiceRoomEngine.localSpeaking.collectLatest { rebuildMergedRooms() }
+        }
+        scope.launch {
+            voiceRoomEngine.kickedFromRoomId.collectLatest { kickedId ->
+                if (kickedId != null && kickedId == _activeRoomId.value) {
+                    _activeRoomId.value = null
+                    _roomScreenSharing.value = false
+                    _error.value = "Вас исключили из комнаты"
+                    voiceRoomEngine.clearKickedNotice()
+                    rebuildMergedRooms()
+                }
+            }
+        }
+        scope.launch {
+            _contacts.collectLatest {
+                val me = ownRoomParticipant()
+                voiceRoomEngine.updateIdentity(me.number, me.name, me.avatarUrl, me.telegram)
+            }
+        }
+        scope.launch {
+            _accountNumber.collectLatest {
+                val me = ownRoomParticipant()
+                voiceRoomEngine.updateIdentity(me.number, me.name, me.avatarUrl, me.telegram)
             }
         }
     }
@@ -233,7 +298,10 @@ class CallsViewModel(
         recordCall(dialableNumber, "Исходящий", startedAt, "outgoing:$dialableNumber:$startedAt")
         voipEngine.call(dialableNumber)
     }
-    fun acceptCall() = execute { voipEngine.acceptCall() }
+    fun acceptCall() {
+        if (_activeRoomId.value != null) leaveRoom()
+        execute { voipEngine.acceptCall() }
+    }
     fun retryRegistration() = execute { voipEngine.retryRegistration() }
     fun editSipAccount() { _authenticationRequired.value = true }
     fun declineCall() = execute { voipEngine.declineCall() }
@@ -530,6 +598,380 @@ class CallsViewModel(
         uiPreferencesStore.saveAutoPinOwnDepartment(enabled)
     }
 
+    fun installModule(id: String) = execute { moduleManager.install(id) }
+    fun setModuleEnabled(id: String, enabled: Boolean) = execute { moduleManager.setEnabled(id, enabled) }
+    fun uninstallModule(id: String) = execute { moduleManager.uninstall(id) }
+
+    private fun ownRoomIdentityNumber(): String =
+        _accountNumber.value.normalizedContactNumber().ifBlank { "local" }
+
+    private fun ownRoomParticipant(): RoomParticipant {
+        val ownNumber = ownRoomIdentityNumber()
+        val contact = _contacts.value.firstOrNull {
+            ownNumber != "local" && it.number.normalizedContactNumber() == ownNumber
+        }
+        return RoomParticipant(
+            number = ownNumber,
+            name = contact?.name?.takeIf(String::isNotBlank) ?: _accountNumber.value.ifBlank { "Вы" },
+            avatarUrl = contact?.avatarUrl.orEmpty(),
+            telegram = contact?.telegram.orEmpty(),
+            muted = _roomMicrophoneMuted.value,
+            deafened = _roomDeafened.value
+        )
+    }
+
+    private fun saveRooms(updated: List<VoiceRoom>) {
+        _localRooms.value = updated
+        roomStore.save(updated)
+        publishManagedRooms()
+        rebuildMergedRooms()
+    }
+
+    private fun publishManagedRooms() {
+        val own = ownRoomIdentityNumber()
+        val managed = _localRooms.value.filter { it.canManage(own) }
+        voiceRoomEngine.publishOwnedRooms(managed, _deletedRoomIds.value)
+    }
+
+    private fun rebuildMergedRooms() {
+        val own = ownRoomIdentityNumber()
+        val deleted = _deletedRoomIds.value
+        val byId = linkedMapOf<String, VoiceRoom>()
+        for (room in _localRooms.value) {
+            if (room.id !in deleted) byId[room.id] = room
+        }
+        for (remote in voiceRoomEngine.remoteRooms.value) {
+            if (remote.id in deleted) continue
+            val existing = byId[remote.id]
+            byId[remote.id] = if (existing == null) {
+                remote
+            } else {
+                val preferRemoteMeta = !existing.isOwner(own) && remote.ownerNumber.isNotBlank()
+                val base = if (preferRemoteMeta) remote else existing
+                val remoteByNum = remote.participants.associateBy { it.number.normalizedContactNumber().ifBlank { it.number } }
+                val mergedParticipants = buildList {
+                    for (p in base.participants) {
+                        val key = p.number.normalizedContactNumber().ifBlank { p.number }
+                        if (key == own) continue
+                        val live = remoteByNum[key]
+                        if (live != null) {
+                            add(
+                                live.copy(
+                                    localMuted = p.localMuted || live.localMuted,
+                                    localVolume = if (p.localVolume != 1f) p.localVolume else live.localVolume,
+                                    serverMuted = key in base.serverMutedNumbers || live.serverMuted
+                                )
+                            )
+                        } else {
+                            add(p.copy(serverMuted = key in base.serverMutedNumbers || p.serverMuted))
+                        }
+                    }
+                    for ((key, live) in remoteByNum) {
+                        if (key == own) continue
+                        if (none { it.number.normalizedContactNumber().ifBlank { it.number } == key }) {
+                            add(live.copy(serverMuted = key in base.serverMutedNumbers || live.serverMuted))
+                        }
+                    }
+                }
+                base.copy(
+                    participants = mergedParticipants,
+                    screenSharingNumber = remote.screenSharingNumber ?: existing.screenSharingNumber
+                )
+            }
+        }
+
+        val activeId = _activeRoomId.value
+        val meSpeaking = voiceRoomEngine.localSpeaking.value && !_roomMicrophoneMuted.value && !_roomDeafened.value
+        _rooms.value = byId.values.map { room ->
+            val withoutMe = room.participants.filterNot {
+                it.number.normalizedContactNumber().ifBlank { it.number } == own
+            }
+            if (room.id == activeId) {
+                val serverMuted = own in room.serverMutedNumbers
+                val me = ownRoomParticipant().copy(
+                    serverMuted = serverMuted,
+                    speaking = meSpeaking && !serverMuted
+                )
+                room.copy(
+                    participants = withoutMe + me,
+                    screenSharingNumber = if (_roomScreenSharing.value) own else room.screenSharingNumber?.takeUnless { it == own }
+                )
+            } else {
+                room.copy(
+                    participants = withoutMe,
+                    screenSharingNumber = room.screenSharingNumber?.takeUnless { it == own }
+                )
+            }
+        }
+    }
+
+    private fun updateRoomParticipant(
+        roomId: String,
+        participantNumber: String,
+        persist: Boolean = true,
+        transform: (RoomParticipant) -> RoomParticipant
+    ) {
+        val normalizedTarget = participantNumber.normalizedContactNumber().ifBlank { participantNumber }
+        val baseList = _localRooms.value.toMutableList()
+        val idx = baseList.indexOfFirst { it.id == roomId }
+        if (idx < 0) {
+            val discovered = _rooms.value.firstOrNull { it.id == roomId } ?: return
+            baseList.add(discovered)
+        }
+        var changed = false
+        val updated = baseList.map { room ->
+            if (room.id != roomId) room
+            else {
+                val exists = room.participants.any {
+                    it.number.normalizedContactNumber().ifBlank { it.number } == normalizedTarget
+                }
+                val participants = if (exists) {
+                    room.participants.map { participant ->
+                        val normalized = participant.number.normalizedContactNumber().ifBlank { participant.number }
+                        if (normalized == normalizedTarget) {
+                            val next = transform(participant)
+                            if (next != participant) changed = true
+                            next
+                        } else participant
+                    }
+                } else {
+                    val live = _rooms.value.firstOrNull { it.id == roomId }?.participants?.firstOrNull {
+                        it.number.normalizedContactNumber().ifBlank { it.number } == normalizedTarget
+                    }
+                    if (live != null) {
+                        changed = true
+                        room.participants + transform(live)
+                    } else room.participants
+                }
+                room.copy(participants = participants)
+            }
+        }
+        if (!changed) return
+        _localRooms.value = updated
+        if (persist) roomStore.save(updated)
+        rebuildMergedRooms()
+    }
+
+    fun createRoom(
+        name: String,
+        description: String,
+        maxParticipants: Int,
+        isPrivate: Boolean
+    ): VoiceRoom? {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            _error.value = "Введите название комнаты"
+            return null
+        }
+        val own = ownRoomIdentityNumber()
+        val room = VoiceRoom(
+            id = "room-${Clock.System.now().toEpochMilliseconds()}-${_localRooms.value.size}",
+            name = cleanName,
+            description = description.trim(),
+            ownerNumber = own,
+            maxParticipants = maxParticipants.coerceIn(2, 50),
+            isPrivate = isPrivate
+        )
+        saveRooms(_localRooms.value + room)
+        return room
+    }
+
+    fun updateRoom(
+        roomId: String,
+        name: String,
+        description: String,
+        maxParticipants: Int,
+        isPrivate: Boolean
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            _error.value = "Введите название комнаты"
+            return
+        }
+        val own = ownRoomIdentityNumber()
+        val current = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        if (!current.canManage(own)) {
+            _error.value = "Недостаточно прав для настройки комнаты"
+            return
+        }
+        saveRooms(
+            _localRooms.value.map { room ->
+                if (room.id == roomId) {
+                    room.copy(
+                        name = cleanName,
+                        description = description.trim(),
+                        maxParticipants = maxParticipants.coerceIn(2, 50),
+                        isPrivate = isPrivate
+                    )
+                } else room
+            }
+        )
+    }
+
+    fun deleteRoom(roomId: String) {
+        val own = ownRoomIdentityNumber()
+        val current = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        if (!current.canManage(own)) {
+            _error.value = "Недостаточно прав для удаления комнаты"
+            return
+        }
+        if (_activeRoomId.value == roomId) leaveRoom()
+        _deletedRoomIds.value = _deletedRoomIds.value + roomId
+        saveRooms(_localRooms.value.filterNot { it.id == roomId })
+    }
+
+    fun joinRoom(roomId: String) {
+        _rooms.value.firstOrNull { it.id == roomId } ?: return
+        val previousId = _activeRoomId.value
+        if (previousId != roomId) _roomScreenSharing.value = false
+        _activeRoomId.value = roomId
+        voiceRoomEngine.setJoinedRoom(roomId, _roomMicrophoneMuted.value, _roomDeafened.value, _roomScreenSharing.value)
+        rebuildMergedRooms()
+    }
+
+    fun leaveRoom() {
+        if (_activeRoomId.value == null) return
+        _activeRoomId.value = null
+        _roomScreenSharing.value = false
+        voiceRoomEngine.setJoinedRoom(null, _roomMicrophoneMuted.value, _roomDeafened.value, false)
+        rebuildMergedRooms()
+    }
+
+    fun toggleRoomMicrophone() {
+        val nextMuted = !_roomMicrophoneMuted.value
+        _roomMicrophoneMuted.value = nextMuted
+        if (!nextMuted && _roomDeafened.value) _roomDeafened.value = false
+        voiceRoomEngine.setJoinedRoom(_activeRoomId.value, nextMuted, _roomDeafened.value, _roomScreenSharing.value)
+        rebuildMergedRooms()
+    }
+
+    fun toggleRoomDeafen() {
+        val nextDeafened = !_roomDeafened.value
+        _roomDeafened.value = nextDeafened
+        if (nextDeafened) _roomMicrophoneMuted.value = true
+        voiceRoomEngine.setJoinedRoom(_activeRoomId.value, _roomMicrophoneMuted.value, nextDeafened, _roomScreenSharing.value)
+        rebuildMergedRooms()
+    }
+
+    fun toggleRoomScreenShare() {
+        val roomId = _activeRoomId.value ?: return
+        val nextSharing = !_roomScreenSharing.value
+        _roomScreenSharing.value = nextSharing
+        voiceRoomEngine.setJoinedRoom(roomId, _roomMicrophoneMuted.value, _roomDeafened.value, nextSharing)
+        rebuildMergedRooms()
+    }
+
+    fun setRoomParticipantVolume(roomId: String, participantNumber: String, volume: Float) {
+        val clamped = volume.coerceIn(0f, 2f)
+        voiceRoomEngine.setParticipantAudio(participantNumber, clamped, clamped == 0f)
+        updateRoomParticipant(roomId, participantNumber) {
+            it.copy(localVolume = clamped, localMuted = clamped == 0f)
+        }
+    }
+
+    fun toggleRoomParticipantLocalMute(roomId: String, participantNumber: String) {
+        val normalized = participantNumber.normalizedContactNumber().ifBlank { participantNumber }
+        val current = _rooms.value.firstOrNull { it.id == roomId }?.participants?.firstOrNull {
+            it.number.normalizedContactNumber().ifBlank { it.number } == normalized
+        }
+        val nextMuted = !(current?.localMuted ?: false)
+        voiceRoomEngine.setParticipantAudio(participantNumber, current?.localVolume ?: 1f, nextMuted)
+        updateRoomParticipant(roomId, participantNumber) {
+            it.copy(localMuted = nextMuted)
+        }
+    }
+
+    fun toggleRoomParticipantServerMute(roomId: String, participantNumber: String) {
+        val own = ownRoomIdentityNumber()
+        val room = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        if (!room.canManage(own)) {
+            _error.value = "Недостаточно прав для управления участниками"
+            return
+        }
+        val normalized = participantNumber.normalizedContactNumber().ifBlank { participantNumber }
+        val nextMuted = normalized !in room.serverMutedNumbers
+        val nextSet = if (nextMuted) room.serverMutedNumbers + normalized else room.serverMutedNumbers - normalized
+        val base = _localRooms.value.let { list -> if (list.any { it.id == roomId }) list else list + room }
+        saveRooms(
+            base.map { r ->
+                if (r.id != roomId) r
+                else r.copy(
+                    serverMutedNumbers = nextSet,
+                    participants = r.participants.map { p ->
+                        val pKey = p.number.normalizedContactNumber().ifBlank { p.number }
+                        if (pKey == normalized) p.copy(serverMuted = nextMuted, speaking = if (nextMuted) false else p.speaking) else p
+                    }
+                )
+            }
+        )
+    }
+
+    fun toggleRoomModerator(roomId: String, participantNumber: String) {
+        val own = ownRoomIdentityNumber()
+        val room = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        if (!room.isOwner(own) && room.ownerNumber.isNotBlank()) {
+            _error.value = "Назначать модераторов может только создатель комнаты"
+            return
+        }
+        val normalized = participantNumber.normalizedContactNumber().ifBlank { participantNumber }
+        val updatedMods = if (room.moderatorNumbers.any { it.normalizedContactNumber().ifBlank { it } == normalized }) {
+            room.moderatorNumbers.filterNot { it.normalizedContactNumber().ifBlank { it } == normalized }.toSet()
+        } else {
+            room.moderatorNumbers + normalized
+        }
+        val base = _localRooms.value.let { list -> if (list.any { it.id == roomId }) list else list + room }
+        saveRooms(base.map { if (it.id == roomId) it.copy(moderatorNumbers = updatedMods) else it })
+    }
+
+    fun kickRoomParticipant(roomId: String, participantNumber: String) {
+        val own = ownRoomIdentityNumber()
+        val room = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        if (!room.canManage(own)) {
+            _error.value = "Недостаточно прав для исключения участника"
+            return
+        }
+        val normalized = participantNumber.normalizedContactNumber().ifBlank { participantNumber }
+        if (normalized == own) return
+        val base = _localRooms.value.let { list -> if (list.any { it.id == roomId }) list else list + room }
+        saveRooms(
+            base.map { current ->
+                if (current.id != roomId) current
+                else current.copy(
+                    participants = current.participants.filterNot {
+                        it.number.normalizedContactNumber().ifBlank { it.number } == normalized
+                    },
+                    moderatorNumbers = current.moderatorNumbers.filterNot {
+                        it.normalizedContactNumber().ifBlank { it } == normalized
+                    }.toSet(),
+                    kickedNumbers = current.kickedNumbers + normalized,
+                    screenSharingNumber = if (current.screenSharingNumber == normalized) null else current.screenSharingNumber
+                )
+            }
+        )
+    }
+
+    fun addRoomParticipant(roomId: String, contact: Contact) {
+        val room = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        val normalized = contact.number.normalizedContactNumber().ifBlank { contact.number }
+        if (room.hasParticipant(normalized)) return
+        val participant = RoomParticipant(
+            number = normalized,
+            name = contact.name.ifBlank { contact.number },
+            avatarUrl = contact.avatarUrl,
+            telegram = contact.telegram
+        )
+        val base = _localRooms.value.let { list -> if (list.any { it.id == roomId }) list else list + room }
+        saveRooms(
+            base.map { current ->
+                if (current.id == roomId) current.copy(
+                    participants = current.participants + participant,
+                    kickedNumbers = current.kickedNumbers - normalized
+                )
+                else current
+            }
+        )
+    }
+
     private suspend fun publishPresence(status: EmployeeStatus, force: Boolean = false) {
         val extension = _accountNumber.value.filter(Char::isDigit)
             .ifBlank { _accountDraft.value?.username.orEmpty().filter(Char::isDigit) }
@@ -575,7 +1017,10 @@ class CallsViewModel(
         }.classifyForAccount(_accountNumber.value) }
     }
 
-    fun close() = scope.cancel()
+    fun close() {
+        voiceRoomEngine.stop()
+        scope.cancel()
+    }
 
     private companion object {
         const val CONTACT_SYNC_INTERVAL_MS = 15 * 60 * 1000L

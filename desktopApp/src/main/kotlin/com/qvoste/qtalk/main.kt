@@ -41,6 +41,7 @@ import com.qvoste.qtalk.ui.calls.model.PreferencesContactStore
 import com.qvoste.qtalk.ui.calls.model.PreferencesContactNoteStore
 import com.qvoste.qtalk.ui.calls.model.PreferencesCallHistoryStore
 import com.qvoste.qtalk.ui.calls.model.PreferencesPresenceStatusStore
+import com.qvoste.qtalk.ui.calls.model.PreferencesRoomStore
 import com.qvoste.qtalk.ui.calls.model.PreferencesUiPreferencesStore
 import com.qvoste.qtalk.ui.calls.model.matchesCallNumber
 import com.qvoste.qtalk.ui.calls.theme.qTalkWindowIcon
@@ -50,7 +51,9 @@ import com.qvoste.qtalk.ui.calls.theme.CallsTheme
 import com.qvoste.qtalk.ui.calls.theme.ThemeMode
 import com.qvoste.qtalk.voip.CallState
 import com.qvoste.qtalk.voip.CallStatus
+import com.qvoste.qtalk.modules.DesktopModuleManager
 import com.qvoste.qtalk.voip.LinphoneVoipEngine
+import com.qvoste.qtalk.voip.LanVoiceRoomEngine
 import com.qvoste.qtalk.voip.PreferencesSipAccountStore
 import java.awt.BorderLayout
 import java.awt.AWTEvent
@@ -140,6 +143,12 @@ fun main(args: Array<String>) {
         val employeePresenceService = remember { GoogleSheetsEmployeePresenceService() }
         val presenceStatusStore = remember { PreferencesPresenceStatusStore() }
         val uiPreferencesStore = remember { PreferencesUiPreferencesStore() }
+        val roomStore = remember { PreferencesRoomStore() }
+        val moduleManager = remember { DesktopModuleManager() }
+        val voiceRoomEngine = remember { LanVoiceRoomEngine(moduleManager = moduleManager) }
+        DisposableEffect(voiceRoomEngine) {
+            onDispose { voiceRoomEngine.stop() }
+        }
         remember {
             com.qvoste.qtalk.support.AppLog.sink = { level, message ->
                 java.util.logging.Logger.getLogger("com.qvoste.qtalk").log(
@@ -462,6 +471,9 @@ fun main(args: Array<String>) {
                         employeePresenceService = employeePresenceService,
                         presenceStatusStore = presenceStatusStore,
                         uiPreferencesStore = uiPreferencesStore,
+                        roomStore = roomStore,
+                        voiceRoomEngine = voiceRoomEngine,
+                        moduleManager = moduleManager,
                         themeMode = themeMode,
                         onThemeModeChange = { selected ->
                             themeStore.save(selected)

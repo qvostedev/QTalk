@@ -30,7 +30,13 @@ import com.qvoste.qtalk.ui.calls.model.InMemoryPresenceStatusStore
 import com.qvoste.qtalk.ui.calls.model.PresenceStatusStore
 import com.qvoste.qtalk.ui.calls.model.InMemoryUiPreferencesStore
 import com.qvoste.qtalk.ui.calls.model.UiPreferencesStore
+import com.qvoste.qtalk.ui.calls.model.InMemoryRoomStore
+import com.qvoste.qtalk.ui.calls.model.RoomStore
+import com.qvoste.qtalk.modules.InMemoryModuleManager
+import com.qvoste.qtalk.modules.ModuleManager
 import com.qvoste.qtalk.voip.VoipEngine
+import com.qvoste.qtalk.voip.VoiceRoomEngine
+import com.qvoste.qtalk.voip.NoOpVoiceRoomEngine
 import com.qvoste.qtalk.voip.InMemorySipAccountStore
 import com.qvoste.qtalk.voip.SipAccountStore
 
@@ -45,6 +51,9 @@ fun App(
     employeePresenceService: EmployeePresenceService = DisabledEmployeePresenceService,
     presenceStatusStore: PresenceStatusStore = InMemoryPresenceStatusStore(),
     uiPreferencesStore: UiPreferencesStore = InMemoryUiPreferencesStore(),
+    roomStore: RoomStore = InMemoryRoomStore(),
+    voiceRoomEngine: VoiceRoomEngine = NoOpVoiceRoomEngine,
+    moduleManager: ModuleManager = InMemoryModuleManager(),
     themeMode: ThemeMode = ThemeMode.DARK,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     appVersion: String = QTalkBuildInfo.VERSION,
@@ -75,7 +84,10 @@ fun App(
         callHistoryStore,
         employeePresenceService,
         presenceStatusStore,
-        uiPreferencesStore
+        uiPreferencesStore,
+        roomStore,
+        voiceRoomEngine,
+        moduleManager
     ) {
         CallsViewModel(
             voipEngine,
@@ -87,7 +99,10 @@ fun App(
             callHistoryStore,
             employeePresenceService,
             presenceStatusStore,
-            uiPreferencesStore
+            uiPreferencesStore,
+            roomStore,
+            voiceRoomEngine,
+            moduleManager
         )
     }
 

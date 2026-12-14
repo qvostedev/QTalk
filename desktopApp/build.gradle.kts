@@ -27,8 +27,15 @@ tasks.withType<JavaExec>().configureEach {
     }
 }
 
+val bundledScreenShareModule by configurations.creating {
+    isTransitive = false
+}
+
 dependencies {
     implementation(project(":shared"))
+    if (targetOs.contains("windows")) {
+        bundledScreenShareModule("org.bytedeco:ffmpeg:8.1.2-1.5.14:windows-x86_64")
+    }
     implementation(compose.material3)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
@@ -141,11 +148,138 @@ val prepareQTalkInstallerArtwork by tasks.registering(Exec::class) {
     )
 }
 
+val prepareBundledModules by tasks.registering {
+    group = "distribution"
+    description = "Extracts pre-installed QTalk modules into the build modules directory"
+    val moduleJars = bundledScreenShareModule.incoming.files
+    inputs.files(moduleJars)
+    val outputDir = layout.buildDirectory.dir("bundled-modules")
+    outputs.dir(outputDir)
+    doLast {
+        val targetDir = outputDir.get().dir("screen-share-hd").asFile
+        targetDir.mkdirs()
+        val jarFile = moduleJars.files.firstOrNull { it.extension == "jar" } ?: return@doLast
+        ZipFile(jarFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val name = entry.name
+                val prefix = "org/bytedeco/ffmpeg/windows-x86_64/"
+                if (!name.startsWith(prefix)) continue
+                val fileName = name.removePrefix(prefix)
+                val keep = fileName == "ffmpeg.exe" ||
+                    fileName.startsWith("av") && fileName.endsWith(".dll") ||
+                    fileName.startsWith("sw") && fileName.endsWith(".dll") ||
+                    fileName.startsWith("libwinpthread") && fileName.endsWith(".dll")
+                if (!keep) continue
+                val dest = targetDir.resolve(fileName)
+                zip.getInputStream(entry).use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                }
+            }
+        }
+    }
+}
+
+val copyBundledModulesToDistributable by tasks.registering(Copy::class) {
+    dependsOn("createDistributable", prepareBundledModules)
+    from(layout.buildDirectory.dir("bundled-modules"))
+    into(layout.buildDirectory.dir("compose/binaries/main/app/QTalk/modules"))
+}
+
+val nativeScreenSourceDir = rootProject.layout.projectDirectory.dir("native-screen")
+val nativeScreenBuildDir = rootProject.layout.projectDirectory.dir("native-screen/build")
+
+val configureNativeScreen by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Configures CMake for the native low-latency screen-share engine"
+    notCompatibleWithConfigurationCache("Runs CMake configure for host platform")
+    inputs.dir(nativeScreenSourceDir.dir("src"))
+    inputs.dir(nativeScreenSourceDir.dir("include"))
+    inputs.file(nativeScreenSourceDir.file("CMakeLists.txt"))
+    outputs.dir(nativeScreenBuildDir)
+    doFirst {
+        val isWin = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val javaHome = System.getenv("JAVA_HOME")?.takeIf(String::isNotBlank)
+            ?: System.getProperty("java.home")
+        val cmd = mutableListOf(
+            "cmake",
+            "-S", nativeScreenSourceDir.asFile.absolutePath,
+            "-B", nativeScreenBuildDir.asFile.absolutePath,
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DQTALK_BUILD_JNI=ON",
+            "-DQTALK_BUILD_TESTS=ON"
+        )
+        if (!isWin) {
+            cmd += listOf("-G", "Ninja")
+        }
+        environment("JAVA_HOME", javaHome)
+        commandLine(cmd)
+    }
+}
+
+val buildNativeScreen by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the native low-latency screen-share JNI library (qtalk_screen)"
+    notCompatibleWithConfigurationCache("Runs CMake build for host platform")
+    dependsOn(configureNativeScreen)
+    doFirst {
+        commandLine(
+            "cmake",
+            "--build", nativeScreenBuildDir.asFile.absolutePath,
+            "--config", "Release",
+            "--target", "qtalk_screen"
+        )
+    }
+}
+
+val copyNativeScreenToDistributable by tasks.registering {
+    notCompatibleWithConfigurationCache("Copies and verifies platform native library")
+    dependsOn("createDistributable", buildNativeScreen)
+    val isWin = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val srcDir = nativeScreenBuildDir.asFile
+    val dstWinDir = layout.buildDirectory.dir("compose/binaries/main/app/QTalk").get().asFile
+    val dstLinuxDir = layout.buildDirectory.dir("compose/binaries/main/app/QTalk/lib/app").get().asFile
+    doLast {
+        if (isWin) {
+            val candidates = listOf(
+                File(srcDir, "Release/qtalk_screen.dll"),
+                File(srcDir, "qtalk_screen.dll")
+            )
+            val sourceDll = candidates.firstOrNull(File::isFile)
+                ?: error("Built qtalk_screen.dll not found in ${candidates.joinToString { it.absolutePath }}")
+            dstWinDir.mkdirs()
+            val targetDll = File(dstWinDir, "qtalk_screen.dll")
+            sourceDll.copyTo(targetDll, overwrite = true)
+            check(targetDll.isFile && targetDll.length() > 0L) {
+                "Failed to copy qtalk_screen.dll to ${targetDll.absolutePath}"
+            }
+            println("QTalk: bundled ${targetDll.absolutePath} (${targetDll.length()} bytes)")
+        } else {
+            val sourceSo = File(srcDir, "libqtalk_screen.so")
+            check(sourceSo.isFile) { "Built libqtalk_screen.so not found at ${sourceSo.absolutePath}" }
+            dstLinuxDir.mkdirs()
+            val targetSo = File(dstLinuxDir, "libqtalk_screen.so")
+            sourceSo.copyTo(targetSo, overwrite = true)
+            println("QTalk: bundled ${targetSo.absolutePath} (${targetSo.length()} bytes)")
+        }
+    }
+}
+
+tasks.withType<JavaExec>().configureEach {
+    dependsOn(prepareBundledModules)
+    systemProperty(
+        "qtalk.bundledModulesDir",
+        layout.buildDirectory.dir("bundled-modules").get().asFile.absolutePath
+    )
+}
+
 tasks.register<Exec>("packageQTalkInstaller") {
     group = "distribution"
     description = "Builds the branded QTalk Windows EXE installer"
     notCompatibleWithConfigurationCache("The task discovers the local Inno Setup compiler at execution time")
-    dependsOn("createDistributable", prepareQTalkInstallerArtwork)
+    dependsOn("createDistributable", copyBundledModulesToDistributable, copyNativeScreenToDistributable, prepareQTalkInstallerArtwork)
 
     val installerFile = layout.buildDirectory.file(
         "compose/binaries/main/exe/QTalk-Setup-$qTalkDisplayVersion.exe"
