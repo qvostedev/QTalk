@@ -58,13 +58,13 @@ class BetaUiRegressionTest {
             ConferenceCallOverlay(state.value, "101", { null }, 0, null,
                 {}, {}, { removed = it }, {}, {}, {}, {})
         } }
-        onAllNodesWithText("⋮").assertCountEquals(2)
-        onAllNodesWithText("⋮")[0].performClick()
+        onAllNodesWithText("⋯").assertCountEquals(2)
+        onAllNodesWithText("⋯")[0].performClick()
         onNodeWithText("Удалить").performClick()
         assertEquals("", removed)
         onNodeWithText("Удалить").performClick()
         assertEquals("102", removed)
         runOnIdle { state.value = state.value.copy(hostNumber = "102", originalCreatorNumber = "103") }
-        onAllNodesWithText("⋮").assertCountEquals(0)
+        onAllNodesWithText("⋯").assertCountEquals(0)
     }
 }

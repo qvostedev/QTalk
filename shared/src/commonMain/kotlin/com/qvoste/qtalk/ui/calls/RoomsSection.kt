@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -205,10 +206,16 @@ internal fun RoomsSection(
         }
         ScreenShareFullscreenDialog(
             sharerName = sharer?.name ?: uiText("Вы"),
+            sharerTelegram = sharer?.telegram.orEmpty(),
+            sharerAvatarUrl = sharer?.avatarUrl.orEmpty(),
             bitmap = decodedScreenBitmap,
             nativeViewerHandle = if (activeRoom.screenSharingNumber == normalizedOwn) 0L else activeNativeViewerHandle,
             codecLabel = liveScreenFrame?.codecLabel.orEmpty().ifBlank { if (activeNativeViewerHandle != 0L) "Native 60 FPS" else "" },
             isOwnShare = activeRoom.screenSharingNumber == normalizedOwn,
+            microphoneMuted = microphoneMuted,
+            deafened = deafened,
+            onToggleMicrophone = onToggleMicrophone,
+            onToggleDeafen = onToggleDeafen,
             onStop = {
                 fullscreenShare = false
                 onToggleScreenShare()
@@ -258,12 +265,10 @@ internal fun RoomsSection(
                 selectedIndex = RoomFilter.entries.indexOf(selectedFilter),
                 onSelect = { selectedFilter = RoomFilter.entries[it] }
             )
-            Spacer(Modifier.weight(1f))
             Box(
-                Modifier.size(38.dp)
+                Modifier.size(34.dp)
                     .clip(CircleShape)
-                    .background(ControlBackground)
-                    .border(1.dp, DividerColor.copy(alpha = 0.7f), CircleShape)
+                    .background(Primary)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -275,9 +280,10 @@ internal fun RoomsSection(
                     painter = painterResource(Res.drawable.icon_plus),
                     contentDescription = uiText("Создать комнату"),
                     modifier = Modifier.size(14.dp),
-                    colorFilter = ColorFilter.tint(TextPrimary)
+                    colorFilter = ColorFilter.tint(OnPrimary)
                 )
             }
+            Spacer(Modifier.weight(1f))
         }
 
         Spacer(Modifier.height(18.dp))
@@ -360,7 +366,7 @@ private fun RoomCard(
     canManage: Boolean,
     microphoneMuted: Boolean,
     screenBitmap: androidx.compose.ui.graphics.ImageBitmap?,
-    @Suppress("UNUSED_PARAMETER") screenCodecLabel: String,
+    screenCodecLabel: String,
     onToggleExpand: () -> Unit,
     onJoin: () -> Unit,
     onToggleMicrophone: () -> Unit,
@@ -559,12 +565,13 @@ private fun RoomCard(
                             Box(
                                 Modifier.weight(1f)
                                     .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(AppBackground)
+                                    .border(1.dp, DividerColor, RoundedCornerShape(16.dp))
+                                    .clickable(onClick = onOpenFullscreenShare)
                             ) {
                                 Box(
-                                    Modifier.fillMaxSize()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Color(0xFF06080C))
-                                        .clickable(onClick = onOpenFullscreenShare),
+                                    Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (screenBitmap != null) {
@@ -582,17 +589,34 @@ private fun RoomCard(
                                         )
                                     }
                                 }
+                                if (screenCodecLabel.isNotBlank()) {
+                                    Box(
+                                        Modifier.align(Alignment.TopStart)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(ControlBackground.copy(alpha = 0.88f))
+                                            .border(1.dp, DividerColor, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            screenCodecLabel,
+                                            color = TextSecondary,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
                                 Box(
-                                    Modifier.align(Alignment.BottomStart)
-                                        .offset(x = (-14).dp, y = 14.dp)
-                                        .size(44.dp)
+                                    Modifier.align(Alignment.BottomEnd)
+                                        .padding(10.dp)
+                                        .size(36.dp)
                                         .clip(CircleShape)
-                                        .background(if (IsLightTheme) Color(0xFF1E2430) else Color(0xFF121418))
-                                        .border(1.dp, Color.White.copy(alpha = 0.09f), CircleShape)
+                                        .background(ControlBackground.copy(alpha = 0.9f))
+                                        .border(1.dp, DividerColor, CircleShape)
                                         .clickable(onClick = onOpenFullscreenShare),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    FullscreenCornersIcon(Color.White)
+                                    FullscreenCornersIcon(TextPrimary)
                                 }
                             }
                         }
@@ -929,22 +953,32 @@ private fun FullscreenCornersIcon(tint: Color) {
 @Composable
 private fun ScreenShareFullscreenDialog(
     sharerName: String,
+    sharerTelegram: String = "",
+    sharerAvatarUrl: String = "",
     bitmap: androidx.compose.ui.graphics.ImageBitmap?,
     nativeViewerHandle: Long = 0L,
     codecLabel: String,
     isOwnShare: Boolean,
+    microphoneMuted: Boolean = false,
+    deafened: Boolean = false,
+    onToggleMicrophone: () -> Unit = {},
+    onToggleDeafen: () -> Unit = {},
     onStop: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var actualSize by remember { mutableStateOf(false) }
+    val dockBg = if (IsLightTheme) ControlBackground.copy(alpha = 0.92f) else Color(0xE6101215)
+
+    ModalPresence()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             Modifier.fillMaxSize(0.92f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(ControlBackground)
-                .border(1.dp, DividerColor, RoundedCornerShape(16.dp))
+                .border(1.dp, DividerColor, RoundedCornerShape(18.dp))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -953,37 +987,62 @@ private fun ScreenShareFullscreenDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Image(
-                    painter = painterResource(Res.drawable.icon_screen_share),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    colorFilter = ColorFilter.tint(Primary)
-                )
-                Text(
-                    "${uiText("Демонстрация экрана")} · $sharerName",
-                    color = TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                RoomBadge(uiText("В эфире"), Online, Online.copy(alpha = 0.14f))
-            if (codecLabel.isNotBlank()) {
-                RoomBadge(codecLabel, TextSecondary, DividerColor.copy(alpha = 0.5f))
-            }
-                if (isOwnShare) {
-                    TextButton(onClick = onStop) {
-                        Text(uiText("Остановить"), color = Danger)
+                ContactAvatar(sharerName, sharerTelegram, 32, sharerAvatarUrl)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        sharerName,
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        uiText("Демонстрация экрана"),
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                Row(
+                    Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(Online.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Online))
+                    Text(uiText("В эфире"), color = Online, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+                if (codecLabel.isNotBlank()) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(AppBackground)
+                            .border(1.dp, DividerColor, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            codecLabel,
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
                 }
-                TextButton(onClick = onDismiss) {
-                    Text(uiText("Закрыть"), color = TextPrimary)
+                if (isOwnShare) {
+                    QTalkButton(
+                        text = uiText("Остановить трансляцию"),
+                        onClick = onStop,
+                        variant = QTalkButtonVariant.DANGER
+                    )
                 }
+                QTalkCloseButton(onClick = onDismiss)
             }
             Box(
                 Modifier.weight(1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(AppBackground),
+                    .background(AppBackground)
+                    .border(1.dp, DividerColor, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 val usingNativeSurface = if (nativeViewerHandle != 0L) {
@@ -999,11 +1058,59 @@ private fun ScreenShareFullscreenDialog(
                         Image(
                             bitmap = bitmap,
                             contentDescription = uiText("Демонстрация экрана"),
-                            contentScale = ContentScale.Fit,
+                            contentScale = if (actualSize) ContentScale.None else ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Text(uiText("Подключение к трансляции экрана…"), color = TextSecondary, fontSize = 13.sp)
+                    }
+                }
+                // Translucent floating bottom dock
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(dockBg)
+                        .border(1.dp, DividerColor, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VoiceBarIconButton(
+                        icon = Res.drawable.icon_call_microphone,
+                        description = uiText(if (microphoneMuted) "Включить микрофон" else "Выключить микрофон"),
+                        active = !microphoneMuted,
+                        danger = microphoneMuted,
+                        crossedOut = microphoneMuted,
+                        onClick = onToggleMicrophone
+                    )
+                    VoiceBarIconButton(
+                        icon = Res.drawable.icon_settings_headphones,
+                        description = uiText(if (deafened) "Включить звук" else "Выключить звук"),
+                        active = !deafened,
+                        danger = deafened,
+                        crossedOut = deafened,
+                        onClick = onToggleDeafen
+                    )
+                    Box(Modifier.width(1.dp).height(20.dp).background(DividerColor))
+                    QTalkButton(
+                        text = uiText(if (actualSize) "1:1" else "По размеру окна"),
+                        onClick = { actualSize = !actualSize },
+                        variant = QTalkButtonVariant.SECONDARY
+                    )
+                    if (isOwnShare) {
+                        QTalkButton(
+                            text = uiText("Остановить"),
+                            onClick = onStop,
+                            variant = QTalkButtonVariant.DANGER
+                        )
+                    } else {
+                        QTalkButton(
+                            text = uiText("Закрыть"),
+                            onClick = onDismiss,
+                            variant = QTalkButtonVariant.SECONDARY
+                        )
                     }
                 }
             }
@@ -1208,174 +1315,96 @@ private fun RoomEditorDialog(
     val preservedLimit = initial?.maxParticipants ?: 50
     val canSave = name.trim().isNotBlank()
 
-    ModalPresence()
-    Dialog(
+    QTalkDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            Modifier.widthIn(max = 420.dp)
-                .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(24.dp))
-                .background(ControlBackground)
-                .border(1.dp, DividerColor.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    uiText(if (initial == null) "Новая комната" else "Настройки комнаты"),
-                    color = TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
+        title = uiText(if (initial == null) "Новая комната" else "Настройки комнаты"),
+        maxWidth = 420.dp,
+        footer = {
+            if (onDelete != null) {
+                QTalkButton(
+                    text = uiText("Удалить"),
+                    onClick = onDelete,
+                    variant = QTalkButtonVariant.DANGER
                 )
-                Box(
-                    Modifier.size(30.dp)
-                        .clip(CircleShape)
-                        .background(AppBackground)
-                        .border(1.dp, DividerColor.copy(alpha = 0.6f), CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("✕", color = TextSecondary, fontSize = 12.sp)
-                }
             }
-
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(uiText("Название"), color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it.take(40) },
-                        placeholder = { Text(uiText("Например: Общая комната"), color = TextSecondary.copy(alpha = 0.6f), fontSize = 13.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = darkTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(uiText("Описание"), color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { description = it.take(100) },
-                        placeholder = { Text(uiText("Необязательно"), color = TextSecondary.copy(alpha = 0.6f), fontSize = 13.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = darkTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(AppBackground)
-                        .border(1.dp, DividerColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                        .clickable { isPrivate = !isPrivate }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(uiText("Закрытая комната"), color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(uiText("Отмечать как приватную"), color = TextSecondary, fontSize = 11.sp)
-                    }
-                    Switch(
-                        checked = isPrivate,
-                        onCheckedChange = { isPrivate = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Primary,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = DividerColor
-                        )
-                    )
-                }
-                if (onAddParticipant != null) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(AppBackground)
-                            .border(1.dp, DividerColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                            .clickable(onClick = onAddParticipant)
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(Res.drawable.icon_add_contact),
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                            colorFilter = ColorFilter.tint(TextPrimary)
-                        )
-                        Text(
-                            uiText("Добавить участника"),
-                            color = TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text("›", color = TextSecondary, fontSize = 18.sp)
-                    }
-                }
+            Spacer(Modifier.weight(1f))
+            QTalkButton(
+                text = uiText("Отмена"),
+                onClick = onDismiss,
+                variant = QTalkButtonVariant.SECONDARY
+            )
+            QTalkButton(
+                text = uiText(if (initial == null) "Создать" else "Сохранить"),
+                onClick = { onSave(name, description, preservedLimit, isPrivate) },
+                variant = QTalkButtonVariant.PRIMARY,
+                enabled = canSave
+            )
+        }
+    ) {
+        QTalkTextField(
+            value = name,
+            onValueChange = { name = it.take(40) },
+            label = uiText("Название"),
+            placeholder = uiText("Например: Общая комната"),
+            modifier = Modifier.fillMaxWidth()
+        )
+        QTalkTextField(
+            value = description,
+            onValueChange = { description = it.take(100) },
+            label = uiText("Описание"),
+            placeholder = uiText("Необязательно"),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(AppBackground)
+                .border(1.dp, DividerColor, RoundedCornerShape(10.dp))
+                .clickable { isPrivate = !isPrivate }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(uiText("Закрытая комната"), color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Text(uiText("Отмечать как приватную"), color = TextSecondary, fontSize = 11.sp)
             }
-
+            QTalkToggle(
+                checked = isPrivate,
+                onCheckedChange = { isPrivate = it }
+            )
+        }
+        if (onAddParticipant != null) {
             Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AppBackground)
+                    .border(1.dp, DividerColor, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onAddParticipant)
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    Modifier.height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(AppBackground)
-                        .border(1.dp, DividerColor.copy(alpha = 0.7f), RoundedCornerShape(19.dp))
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(uiText("Отмена"), color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.weight(1f))
-                if (onDelete != null) {
-                    Box(
-                        Modifier.height(38.dp)
-                            .clip(RoundedCornerShape(19.dp))
-                            .background(Danger.copy(alpha = 0.14f))
-                            .border(1.dp, Danger.copy(alpha = 0.4f), RoundedCornerShape(19.dp))
-                            .clickable(onClick = onDelete)
-                            .padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(uiText("Удалить"), color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                Box(
-                    Modifier.height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(if (canSave) Primary else Primary.copy(alpha = 0.4f))
-                        .clickable(enabled = canSave) { onSave(name, description, preservedLimit, isPrivate) }
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        uiText(if (initial == null) "Создать" else "Сохранить"),
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                Image(
+                    painter = painterResource(Res.drawable.icon_add_contact),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    colorFilter = ColorFilter.tint(TextPrimary)
+                )
+                Text(
+                    uiText("Добавить участника"),
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("›", color = TextSecondary, fontSize = 16.sp)
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ParticipantControlsDialog(
     room: VoiceRoom,
@@ -1384,8 +1413,8 @@ private fun ParticipantControlsDialog(
     isOwner: Boolean,
     onDismiss: () -> Unit,
     onVolumeChange: (Float) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onToggleLocalMute: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onToggleServerMute: () -> Unit,
+    onToggleLocalMute: () -> Unit,
+    onToggleServerMute: () -> Unit,
     onToggleModerator: () -> Unit,
     onKick: () -> Unit
 ) {
@@ -1393,200 +1422,196 @@ private fun ParticipantControlsDialog(
         mutableStateOf(participant.localVolume)
     }
     val normalized = participant.number.normalizedContactNumber().ifBlank { participant.number }
-    val targetIsAdmin = room.isModerator(normalized)
-    val activeTrackColor = Primary
-    val inactiveTrackColor = DividerColor
+    val targetIsAdmin = room.isOwner(normalized) || room.isModerator(normalized)
+    val volumePercent = (volume * 100f).roundToInt()
 
-    ModalPresence()
-    Dialog(
+    QTalkDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            Modifier.widthIn(max = 420.dp)
-                .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(24.dp))
-                .background(ControlBackground)
-                .border(1.dp, DividerColor.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
+        title = participant.name,
+        maxWidth = 420.dp,
+        headerContent = {
             Row(
-                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ContactAvatar(participant.name, participant.telegram, 42, participant.avatarUrl)
+                ContactAvatar(participant.name, participant.telegram, 38, participant.avatarUrl)
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        participant.name,
-                        color = TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            participant.name,
+                            color = TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        RoomBadge(
+                            text = uiText(if (targetIsAdmin) "Админ" else "Участник"),
+                            textColor = if (targetIsAdmin) Primary else TextSecondary,
+                            background = if (targetIsAdmin) Primary.copy(alpha = 0.14f) else AppBackground
+                        )
+                    }
                     Spacer(Modifier.height(2.dp))
-                    Text(formatPhoneNumber(participant.number), color = TextSecondary, fontSize = 12.sp)
-                }
-                Box(
-                    Modifier.size(30.dp)
-                        .clip(CircleShape)
-                        .background(AppBackground)
-                        .border(1.dp, DividerColor.copy(alpha = 0.6f), CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("✕", color = TextSecondary, fontSize = 12.sp)
+                    Text(formatPhoneNumber(participant.number), color = TextSecondary, fontSize = 11.sp)
                 }
             }
-
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(AppBackground)
-                    .border(1.dp, DividerColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        },
+        footer = {
+            if (canManage) {
+                QTalkButton(
+                    text = uiText("Исключить из комнаты"),
+                    onClick = onKick,
+                    variant = QTalkButtonVariant.DANGER
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            QTalkButton(
+                text = uiText("Готово"),
+                onClick = onDismiss,
+                variant = QTalkButtonVariant.PRIMARY
+            )
+        }
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(AppBackground)
+                .border(1.dp, DividerColor, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    uiText("Громкость участника"),
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                if (volumePercent != 100) {
                     Text(
-                        uiText("Громкость участника"),
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if ((volume * 100f).roundToInt() != 100) {
-                        Text(
-                            uiText("Сбросить"),
-                            color = Primary,
-                            fontSize = 11.sp,
-                            modifier = Modifier.clickable {
+                        uiText("Сбросить"),
+                        color = Primary,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .clickable {
                                 volume = 1f
                                 onVolumeChange(1f)
                             }
-                        )
-                    }
+                    )
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
-                        Image(
-                            painterResource(
-                                if (volume < 0.5f) Res.drawable.icon_settings_volume_low
-                                else Res.drawable.icon_settings_volume_high
-                            ),
-                            contentDescription = null,
-                            modifier = Modifier.width(if (volume < 0.5f) 18.dp else 22.dp).height(17.dp),
-                            colorFilter = ColorFilter.tint(TextPrimary)
-                        )
-                    }
-                    Spacer(Modifier.width(9.dp))
-                    Box(Modifier.weight(1f).height(24.dp), contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.fillMaxWidth().height(8.dp)) {
-                            val centerY = size.height / 2f
-                            val progress = (volume / 2f).coerceIn(0f, 1f)
-                            drawLine(
-                                color = inactiveTrackColor,
-                                start = Offset(0f, centerY),
-                                end = Offset(size.width, centerY),
-                                strokeWidth = 2.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                            drawLine(
-                                color = activeTrackColor,
-                                start = Offset(0f, centerY),
-                                end = Offset(size.width * progress, centerY),
-                                strokeWidth = 2.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                            drawCircle(
-                                color = activeTrackColor,
-                                radius = 4.dp.toPx(),
-                                center = Offset(size.width * progress, centerY)
-                            )
-                        }
-                        Slider(
-                            value = volume,
-                            onValueChange = {
-                                volume = it
-                                onVolumeChange(it)
-                            },
-                            valueRange = 0f..2f,
-                            modifier = Modifier.fillMaxSize().alpha(0f),
-                            thumb = { Box(Modifier.size(8.dp)) },
-                            track = { Box(Modifier.fillMaxWidth().height(2.dp)) }
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .background(ControlBackground)
+                        .border(1.dp, DividerColor, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
                     Text(
-                        "${(volume * 100f).roundToInt()}%",
-                        color = TextSecondary,
+                        "$volumePercent%",
+                        color = TextPrimary,
                         fontSize = 11.sp,
-                        modifier = Modifier.width(34.dp)
+                        fontFamily = FontFamily.Monospace
                     )
                 }
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
+                    Image(
+                        painterResource(
+                            if (volume < 0.5f) Res.drawable.icon_settings_volume_low
+                            else Res.drawable.icon_settings_volume_high
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.width(if (volume < 0.5f) 18.dp else 22.dp).height(17.dp),
+                        colorFilter = ColorFilter.tint(TextPrimary)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                QTalkSlider(
+                    value = volume,
+                    onValueChange = {
+                        volume = it
+                        onVolumeChange(it)
+                    },
+                    valueRange = 0f..2f,
+                    showCenterTick = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
 
-            if (canManage && isOwner) {
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(AppBackground)
+                .border(1.dp, DividerColor, RoundedCornerShape(12.dp))
+        ) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { onToggleLocalMute() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    uiText("Заглушить для себя"),
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                QTalkToggle(
+                    checked = participant.localMuted,
+                    onCheckedChange = { onToggleLocalMute() }
+                )
+            }
+            if (canManage) {
+                HorizontalDivider(color = DividerColor, thickness = 1.dp)
                 Row(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(AppBackground)
-                        .border(1.dp, DividerColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                        .clickable { onToggleModerator() }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .clickable { onToggleServerMute() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        uiText("Администратор"),
+                        uiText("Выключить микрофон у всех"),
                         color = TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
-                    Switch(
-                        checked = targetIsAdmin,
-                        onCheckedChange = { onToggleModerator() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Primary,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = DividerColor
-                        )
+                    QTalkToggle(
+                        checked = participant.serverMuted,
+                        onCheckedChange = { onToggleServerMute() }
                     )
                 }
             }
-
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
-                if (canManage && room.isPrivate) {
-                    Box(
-                        Modifier.height(38.dp)
-                            .clip(RoundedCornerShape(19.dp))
-                            .background(Danger.copy(alpha = 0.14f))
-                            .border(1.dp, Danger.copy(alpha = 0.4f), RoundedCornerShape(19.dp))
-                            .clickable(onClick = onKick)
-                            .padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(uiText("Удалить"), color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                }
-                Box(
-                    Modifier.height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(Primary)
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 22.dp),
-                    contentAlignment = Alignment.Center
+            if (canManage && isOwner) {
+                HorizontalDivider(color = DividerColor, thickness = 1.dp)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { onToggleModerator() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(uiText("Готово"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        uiText("Права администратора"),
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    QTalkToggle(
+                        checked = room.isModerator(normalized),
+                        onCheckedChange = { onToggleModerator() }
+                    )
                 }
             }
         }

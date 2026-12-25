@@ -195,6 +195,25 @@ import com.qvoste.qtalk.ui.calls.components.DialerPanel
 import com.qvoste.qtalk.ui.calls.components.IncomingCallOverlay
 import com.qvoste.qtalk.ui.calls.components.ActiveCallOverlay
 import com.qvoste.qtalk.ui.calls.components.CallOverlayDialog
+import com.qvoste.qtalk.ui.calls.components.QTalkButton
+import com.qvoste.qtalk.ui.calls.components.QTalkButtonVariant
+import androidx.compose.material3.HorizontalDivider
+import com.qvoste.qtalk.ui.calls.components.QTalkDialog
+import com.qvoste.qtalk.ui.calls.components.QTalkTextField
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import com.qvoste.qtalk.ui.calls.components.CallOverlayBlur
 
 
@@ -358,14 +377,18 @@ private fun SipLoginScreen(
     var expires by rememberSaveable(draft) { mutableStateOf((draft?.registrationExpires ?: 3600).toString()) }
     var transport by rememberSaveable(draft) { mutableStateOf(draft?.transport ?: SipTransport.UDP) }
     var useHa1 by rememberSaveable(draft) { mutableStateOf(!draft?.ha1.isNullOrBlank()) }
-    var secret by rememberSaveable(draft) { mutableStateOf(draft?.ha1.orEmpty()) }
+    var secret by rememberSaveable(draft) { mutableStateOf(draft?.ha1 ?: draft?.password.orEmpty()) }
     val connecting = registration == RegistrationState.CONNECTING
     val canLogin = username.isNotBlank() && domain.isNotBlank() && secret.isNotBlank() &&
         port.toIntOrNull() in 1..65535 && (expires.toIntOrNull() ?: 0) >= 60
 
-    Box(Modifier.fillMaxSize().background(AppBackground), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier.fillMaxSize().background(AppBackground).systemBarsPadding().imePadding()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
+        contentAlignment = Alignment.Center
+    ) {
         Column(
-            Modifier.width(520.dp).background(ControlBackground, RoundedCornerShape(22.dp)).padding(36.dp),
+            Modifier.fillMaxWidth().widthIn(max = 520.dp).background(ControlBackground, RoundedCornerShape(22.dp)).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Image(
@@ -435,6 +458,16 @@ private fun SipLoginScreen(
             LoginField(expires, { expires = it.filter(Char::isDigit) }, "Срок регистрации, секунд", connecting)
             Spacer(Modifier.height(22.dp))
 
+            if (registrationMessage.isNotBlank() || error != null) {
+                Text(
+                    uiText(error ?: registrationMessage),
+                    color = if (registration == RegistrationState.FAILED || error != null) Danger else Primary,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+
             Button(
                 onClick = {
                     onLogin(
@@ -455,16 +488,6 @@ private fun SipLoginScreen(
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
                 Text(uiText(if (connecting) "Подключение..." else "Войти"))
-            }
-
-            if (registrationMessage.isNotBlank() || error != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    uiText(error ?: registrationMessage),
-                    color = if (registration == RegistrationState.FAILED || error != null) Danger else TextSecondary,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center
-                )
             }
         }
     }
@@ -1195,41 +1218,174 @@ private fun ConferenceParticipantDialog(
     var search by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<String>()) }
     val excluded = (existingNumbers + ownNumber + currentNumber).map { it.normalizedContactNumber() }.filter(String::isNotBlank).toSet()
-    val capacity = com.qvoste.qtalk.voip.MAX_CONFERENCE_PARTICIPANTS - excluded.size
+    val capacity = (com.qvoste.qtalk.voip.MAX_CONFERENCE_PARTICIPANTS - excluded.size).coerceAtLeast(0)
+    val contactsByTarget = remember(contacts) {
+        contacts.associateBy { it.number.ifBlank { it.phone } }
+    }
     CallOverlayDialog(
         onDismissRequest = onDismiss,
         containerColor = ControlBackground,
-        title = { Text(uiText(if (creatingRoom) "Создать конференцию" else "Добавить участников"), color = TextPrimary, fontSize = 24.sp) },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    uiText(if (creatingRoom) "Создать конференцию" else "Добавить участников"),
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AppBackground)
+                        .border(1.dp, DividerColor, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        "${selected.size} ${uiText("из")} $capacity",
+                        color = if (selected.size >= capacity && capacity > 0) Primary else TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
         text = {
             Column(Modifier.widthIn(min = 280.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(search, { search = it }, label = { Text(uiText("Имя или номер")) },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true, colors = darkTextFieldColors())
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                QTalkTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = uiText("Имя или номер"),
+                    leadingIcon = Res.drawable.icon_search,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (selected.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        selected.forEach { target ->
+                            val label = contactsByTarget[target]?.name?.ifBlank { target } ?: target
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Primary.copy(alpha = 0.14f))
+                                    .border(1.dp, Primary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    "×",
+                                    color = Primary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { selected = selected - target }
+                                        .padding(horizontal = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 340.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     items(contacts.filter {
                         val number = it.number.ifBlank { it.phone }.normalizedContactNumber()
                         number.isNotBlank() && number !in excluded && it.matchesSearch(search)
                     }) { contact ->
                         val target = contact.number.ifBlank { contact.phone }
                         val checked = target in selected
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .background(if (checked) Primary.copy(alpha = .12f) else Color.Transparent)
-                            .clickable { selected = if (checked) selected - target else if (selected.size < capacity) selected + target else selected }
-                            .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ContactAvatarWithStatus(contact.name, contact.telegram, 38, contact.status.color, contact.avatarUrl)
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (checked) Primary.copy(alpha = 0.12f) else Color.Transparent)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (checked) Primary.copy(alpha = 0.35f) else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    selected = if (checked) selected - target
+                                    else if (selected.size < capacity) selected + target
+                                    else selected
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ContactAvatarWithStatus(contact.name, contact.telegram, 36, contact.status.color, contact.avatarUrl)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(contact.name, color = TextPrimary, fontSize = 12.sp, maxLines = 1)
-                                Text(listOf(target, contact.position).filter(String::isNotBlank).joinToString(" • "), color = TextSecondary, fontSize = 11.sp)
+                                Text(contact.name, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(target, contact.position).filter(String::isNotBlank).joinToString(" • "), color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            androidx.compose.material3.Checkbox(checked, onCheckedChange = null, modifier = Modifier.size(20.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(if (checked) Primary else AppBackground)
+                                    .border(
+                                        width = if (checked) 0.dp else 1.5.dp,
+                                        color = if (checked) Primary else DividerColor,
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (checked) {
+                                    val checkColor = OnPrimary
+                                    Canvas(Modifier.size(11.dp)) {
+                                        val path = Path().apply {
+                                            moveTo(size.width * 0.14f, size.height * 0.54f)
+                                            lineTo(size.width * 0.40f, size.height * 0.80f)
+                                            lineTo(size.width * 0.88f, size.height * 0.24f)
+                                        }
+                                        drawPath(
+                                            path = path,
+                                            color = checkColor,
+                                            style = Stroke(
+                                                width = 1.8.dp.toPx(),
+                                                cap = StrokeCap.Round,
+                                                join = StrokeJoin.Round
+                                            )
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onInvite(selected.toList()) },
-            enabled = selected.size >= if (creatingRoom) 2 else 1) { Text(uiText("Пригласить") + " (${selected.size})", color = Primary) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(uiText("Отмена"), color = TextPrimary) } }
+        confirmButton = {
+            QTalkButton(
+                text = "${uiText("Пригласить")} (${selected.size})",
+                onClick = { onInvite(selected.toList()) },
+                variant = QTalkButtonVariant.PRIMARY,
+                enabled = selected.size >= if (creatingRoom) 2 else 1
+            )
+        },
+        dismissButton = {
+            QTalkButton(
+                text = uiText("Отмена"),
+                onClick = onDismiss,
+                variant = QTalkButtonVariant.SECONDARY
+            )
+        }
     )
 }
 
@@ -1648,22 +1804,7 @@ private fun SipSettings(
         onDispose { onStopMicrophoneTest() }
     }
     var showSupport by remember { mutableStateOf(false) }
-    if (showSupport) {
-        SupportScreen(onBack = { showSupport = false }, modifier = modifier)
-        return
-    }
     var showModules by remember { mutableStateOf(false) }
-    if (showModules) {
-        ModulesScreen(
-            modules = modules,
-            onInstall = onInstallModule,
-            onToggleEnabled = onToggleModuleEnabled,
-            onUninstall = onUninstallModule,
-            onBack = { showModules = false },
-            modifier = modifier
-        )
-        return
-    }
     var showInputDevices by remember { mutableStateOf(false) }
     var showOutputDevices by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { onStopRingtonePreview() } }
@@ -1709,14 +1850,47 @@ private fun SipSettings(
 
     LaunchedEffect(Unit) { onRefreshAudioDevices() }
 
-    Column(
-        modifier.fillMaxHeight().padding(
-            start = if (compact) 40.dp else 38.dp,
-            top = 16.dp,
-            end = if (compact) 13.dp else 18.dp,
-            bottom = 20.dp
-        )
-    ) {
+    val settingsView = when {
+        showSupport -> "support"
+        showModules -> "modules"
+        else -> "main"
+    }
+    val slideOffsetPx = with(LocalDensity.current) { 24.dp.roundToPx() }
+    AnimatedContent(
+        targetState = settingsView,
+        modifier = modifier.fillMaxHeight(),
+        transitionSpec = {
+            val enteringSub = targetState != "main"
+            val enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) + slideInHorizontally(
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                initialOffsetX = { if (enteringSub) slideOffsetPx else -slideOffsetPx }
+            )
+            val exit = fadeOut(tween(140, easing = FastOutSlowInEasing)) + slideOutHorizontally(
+                animationSpec = tween(140, easing = FastOutSlowInEasing),
+                targetOffsetX = { if (enteringSub) -slideOffsetPx / 2 else slideOffsetPx / 2 }
+            )
+            enter togetherWith exit
+        },
+        label = "settingsSubScreenTransition"
+    ) { currentView ->
+        when (currentView) {
+            "support" -> SupportScreen(onBack = { showSupport = false }, modifier = Modifier.fillMaxSize())
+            "modules" -> ModulesScreen(
+                modules = modules,
+                onInstall = onInstallModule,
+                onToggleEnabled = onToggleModuleEnabled,
+                onUninstall = onUninstallModule,
+                onBack = { showModules = false },
+                modifier = Modifier.fillMaxSize()
+            )
+            else -> Column(
+                Modifier.fillMaxSize().padding(
+                    start = if (compact) 40.dp else 38.dp,
+                    top = 16.dp,
+                    end = if (compact) 13.dp else 18.dp,
+                    bottom = 20.dp
+                )
+            ) {
         SearchAndAddBar(search, onSearchChange, onAddContact, onSearchFocusChange, searchFocusRequester)
         Spacer(Modifier.height(35.dp))
         FavoritesSection(
@@ -1919,6 +2093,8 @@ private fun SipSettings(
         }
     }
     }
+        }
+    }
 
     if (showLanguage) {
         AlertDialog(
@@ -1946,19 +2122,53 @@ private fun SipSettings(
             containerColor = ControlBackground,
             title = { Text(uiText("Масштаб интерфейса"), color = TextPrimary) },
             text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text(uiText("Автоматический масштаб подстраивается под размер окна."), color = TextSecondary, fontSize = 12.sp)
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        uiText("Автоматический масштаб подстраивается под размер окна."),
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(2.dp))
                     listOf(0f, 0.65f, 0.75f, 0.8f, 0.9f, 1f, 1.1f, 1.25f).forEach { scale ->
-                        TextButton(onClick = { interfaceScale.onChange(scale) }) {
+                        val selected = interfaceScale.value == scale
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Primary.copy(alpha = 0.14f) else AppBackground)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) Primary.copy(alpha = 0.4f) else DividerColor,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { interfaceScale.onChange(scale) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                (if (interfaceScale.value == scale) "✓  " else "") + uiText(InterfaceScale(scale).label),
-                                color = if (interfaceScale.value == scale) Primary else TextPrimary
+                                uiText(InterfaceScale(scale).label),
+                                color = if (selected) Primary else TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (selected) {
+                                Text("✓", color = Primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showScale = false }) { Text(uiText("Готово"), color = Primary) } }
+            confirmButton = {
+                QTalkButton(
+                    text = uiText("Готово"),
+                    onClick = { showScale = false },
+                    variant = QTalkButtonVariant.PRIMARY
+                )
+            }
         )
     }
     if (showAccount) {
@@ -2003,76 +2213,98 @@ private fun SipSettings(
         )
     }
     if (showDatabase) {
-        AlertDialog(
+        val statusColor = when (contactDatabaseState.lastSyncSuccessful) {
+            true -> Online
+            false -> Danger
+            null -> TextSecondary
+        }
+        QTalkDialog(
             onDismissRequest = { showDatabase = false },
-            containerColor = ControlBackground,
-            title = { Text(uiText("База данных"), color = TextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            title = uiText("База данных"),
+            maxWidth = 460.dp
+        ) {
+            Text(
+                uiText("Подключите Google Таблицу с контактами. Таблица должна быть доступна всем, у кого есть ссылка."),
+                color = TextSecondary,
+                fontSize = 12.sp
+            )
+            QTalkTextField(
+                value = databaseUrl,
+                onValueChange = { databaseUrl = it },
+                label = uiText("Ссылка на Google Таблицу"),
+                placeholder = "https://docs.google.com/spreadsheets/d/…",
+                enabled = !contactDatabaseState.syncing,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AppBackground)
+                    .border(1.dp, DividerColor, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        uiText("Подключите Google Таблицу с контактами. Таблица должна быть доступна всем, у кого есть ссылка."),
-                        color = TextSecondary,
-                        fontSize = 12.sp
-                    )
-                    OutlinedTextField(
-                        value = databaseUrl,
-                        onValueChange = { databaseUrl = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text(uiText("Ссылка на Google Таблицу")) },
-                        placeholder = { Text("https://docs.google.com/spreadsheets/d/…") },
-                        singleLine = true,
-                        enabled = !contactDatabaseState.syncing,
-                        colors = darkTextFieldColors()
+                        uiText(contactDatabaseState.message),
+                        color = statusColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                     Text(
                         uiText("Контакты обновляются при запуске и каждые 15 минут. E-mail из таблицы не импортируется."),
                         color = TextSecondary,
                         fontSize = 10.sp
                     )
-                    Text(
-                        uiText(contactDatabaseState.message),
-                        color = when (contactDatabaseState.lastSyncSuccessful) {
-                            true -> Online
-                            false -> Danger
-                            null -> TextSecondary
-                        },
-                        fontSize = 11.sp
-                    )
-                    if (contactDatabaseState.sourceUrl.isNotBlank()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                onClick = onSyncContactDatabase,
-                                enabled = !contactDatabaseState.syncing
-                            ) {
-                                Text(uiText("Обновить сейчас"), color = Primary)
-                            }
-                            TextButton(
-                                onClick = {
-                                    onDisconnectContactDatabase()
-                                    databaseUrl = ""
-                                },
-                                enabled = !contactDatabaseState.syncing
-                            ) {
-                                Text(uiText("Отключить"), color = Danger)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { onSaveContactDatabaseUrl(databaseUrl) },
-                    enabled = !contactDatabaseState.syncing
-                ) {
-                    Text(uiText("Сохранить"), color = Primary)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatabase = false }) {
-                    Text(uiText("Закрыть"), color = TextPrimary)
                 }
             }
-        )
+            if (contactDatabaseState.sourceUrl.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QTalkButton(
+                        text = uiText("Обновить сейчас"),
+                        onClick = onSyncContactDatabase,
+                        variant = QTalkButtonVariant.SECONDARY,
+                        enabled = !contactDatabaseState.syncing,
+                        modifier = Modifier.weight(1f)
+                    )
+                    QTalkButton(
+                        text = uiText("Отключить"),
+                        onClick = {
+                            onDisconnectContactDatabase()
+                            databaseUrl = ""
+                        },
+                        variant = QTalkButtonVariant.DANGER,
+                        enabled = !contactDatabaseState.syncing,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(color = DividerColor, thickness = 1.dp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QTalkButton(
+                    text = uiText("Закрыть"),
+                    onClick = { showDatabase = false },
+                    variant = QTalkButtonVariant.SECONDARY,
+                    modifier = Modifier.weight(1f)
+                )
+                QTalkButton(
+                    text = uiText("Сохранить"),
+                    onClick = { onSaveContactDatabaseUrl(databaseUrl) },
+                    variant = QTalkButtonVariant.PRIMARY,
+                    enabled = !contactDatabaseState.syncing,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
     }
     if (showAbout) {
         AlertDialog(
@@ -2082,52 +2314,66 @@ private fun SipSettings(
                 Image(
                     painterResource(if (IsLightTheme) Res.drawable.logo_light_transparent else Res.drawable.logo_white_transparent),
                     contentDescription = null,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             },
             title = { Text("QTalk", color = TextPrimary) },
             text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        uiText("Версия $appVersion\nКорпоративный SIP-клиент для звонков и работы с контактами."),
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center
-                    )
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AppBackground)
+                            .border(1.dp, DividerColor, RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            uiText("Версия $appVersion\nКорпоративный SIP-клиент для звонков и работы с контактами."),
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     updateMessage?.let { message ->
-                        Spacer(Modifier.height(12.dp))
                         Text(uiText(message), color = TextSecondary, fontSize = 11.sp, textAlign = TextAlign.Center)
                     }
                     updateProgress?.let { progress ->
-                        Spacer(Modifier.height(10.dp))
                         LinearProgressIndicator(
                             progress = { progress },
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                             color = Primary,
-                            trackColor = TextSecondary.copy(alpha = 0.18f)
+                            trackColor = DividerColor
                         )
-                        Spacer(Modifier.height(5.dp))
                         Text(uiText("${(progress * 100).toInt()}%"), color = TextSecondary, fontSize = 10.sp)
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAbout = false }) { Text(uiText("Готово"), color = TextPrimary) }
+                QTalkButton(
+                    text = uiText("Готово"),
+                    onClick = { showAbout = false },
+                    variant = QTalkButtonVariant.PRIMARY
+                )
             },
             dismissButton = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { openExternalUrl(QTALK_REPOSITORY_URL) }) {
-                        Image(
-                            painterResource(Res.drawable.icon_github),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            colorFilter = ColorFilter.tint(Primary)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("GitHub", color = Primary)
-                    }
-                    TextButton(
-                        enabled = !updating,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QTalkButton(
+                        text = "GitHub",
+                        onClick = { openExternalUrl(QTALK_REPOSITORY_URL) },
+                        variant = QTalkButtonVariant.SECONDARY,
+                        leadingIcon = Res.drawable.icon_github
+                    )
+                    QTalkButton(
+                        text = uiText("Обновить"),
                         onClick = {
                             updateScope.launch {
                                 updating = true
@@ -2145,8 +2391,10 @@ private fun SipSettings(
                                     updating = false
                                 }
                             }
-                        }
-                    ) { Text(uiText("Обновить"), color = Primary) }
+                        },
+                        variant = QTalkButtonVariant.SECONDARY,
+                        enabled = !updating
+                    )
                 }
             }
         )
@@ -2547,47 +2795,79 @@ internal fun RingtoneDialog(
         containerColor = ControlBackground,
         title = { Text(uiText("Выберите рингтон"), color = TextPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                (ringtones + imported).distinctBy { it.id }.forEach { ringtone ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (ringtone.id == pendingRingtoneId) Primary.copy(alpha = 0.18f)
-                                else Color.Transparent
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (ringtones + imported).distinctBy { it.id }.forEach { ringtone ->
+                        val selected = ringtone.id == pendingRingtoneId
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Primary.copy(alpha = 0.14f) else AppBackground)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) Primary.copy(alpha = 0.4f) else DividerColor,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    onStop()
+                                    pendingRingtoneId = ringtone.id
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                uiText(ringtone.name),
+                                color = if (selected) Primary else TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
                             )
-                            .clickable {
-                                onStop()
-                                pendingRingtoneId = ringtone.id
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(uiText(ringtone.name), color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (ringtone.id == pendingRingtoneId) Text("✓", color = Primary, fontSize = 14.sp)
-                    }
-                }
-                TextButton(onClick = {
-                    if (playingRingtoneId != null) onStop() else onPreview(pendingRingtoneId)
-                }) { Text(uiText(if (playingRingtoneId != null) "Остановить" else "Прослушать"), color = Primary) }
-                TextButton(onClick = {
-                    onStop()
-                    importScope.launch {
-                        try {
-                            importLocalMedia(false)?.let { pendingRingtoneId = it; imported = customRingtones() }
-                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) {
-                            AppLog.warn("Ringtone import failed: ${e.message ?: e::class.simpleName}")
+                            if (selected) Text("✓", color = Primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                }) { Text(uiText("Загрузить рингтон"), color = Primary) }
-
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QTalkButton(
+                        text = uiText(if (playingRingtoneId != null) "Остановить" else "Прослушать"),
+                        onClick = {
+                            if (playingRingtoneId != null) onStop() else onPreview(pendingRingtoneId)
+                        },
+                        variant = QTalkButtonVariant.SECONDARY
+                    )
+                    QTalkButton(
+                        text = uiText("Загрузить рингтон"),
+                        onClick = {
+                            onStop()
+                            importScope.launch {
+                                try {
+                                    importLocalMedia(false)?.let { pendingRingtoneId = it; imported = customRingtones() }
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) {
+                                    AppLog.warn("Ringtone import failed: ${e.message ?: e::class.simpleName}")
+                                }
+                            }
+                        },
+                        variant = QTalkButtonVariant.SECONDARY
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onStop(); onSave(pendingRingtoneId) }) { Text(uiText("Сохранить"), color = Primary) }
+            QTalkButton(
+                text = uiText("Сохранить"),
+                onClick = { onStop(); onSave(pendingRingtoneId) },
+                variant = QTalkButtonVariant.PRIMARY
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(uiText("Отмена"), color = TextPrimary) }
+            QTalkButton(
+                text = uiText("Отмена"),
+                onClick = onDismiss,
+                variant = QTalkButtonVariant.SECONDARY
+            )
         }
     )
 }

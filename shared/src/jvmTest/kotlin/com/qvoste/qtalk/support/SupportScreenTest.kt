@@ -40,7 +40,7 @@ class SupportScreenTest {
         onNodeWithTag("support-title").performScrollTo().performTextInput("Synthetic title")
         onNodeWithTag("support-description").performScrollTo().performTextInput("Synthetic description")
         onNodeWithTag("support-send").assertIsEnabled()
-        onNodeWithText("Назад к настройкам", substring = true).performClick()
+        onNodeWithText("← Назад", substring = true).performClick()
         runOnIdle { assertFalse(shown.value); shown.value = true }
         onNodeWithTag("support-title").performScrollTo().assertTextContains("Synthetic title")
         onNodeWithTag("support-save").assertDoesNotExist()
