@@ -113,6 +113,7 @@ class LinphoneVoipEngine : VoipEngine {
     private val localSpeechDetector = SpeechActivityDetector()
     private val remoteSpeechDetectors = mutableMapOf<String, SpeechActivityDetector>()
     private var lastConferenceAudioAt = 0L
+    private var lastAudioStatsLogAt = 0L
     private var roomId = ""
     private var roomCreator = ""
     private var transferMessage = ""
@@ -926,6 +927,7 @@ class LinphoneVoipEngine : VoipEngine {
 
     private fun refreshConferenceAudio() {
         val now = System.nanoTime()
+        logActiveCallAudioStats(now)
         if (now - lastConferenceAudioAt < 50_000_000L) return
         lastConferenceAudioAt = now
         if (core.calls.isEmpty() && localConference == null && handoff == null && hostTransfer == null) lanSip.releaseUnused()
@@ -1523,13 +1525,14 @@ class LinphoneVoipEngine : VoipEngine {
     }
 
     override suspend fun setAudioProcessing(processing: AudioProcessing) = withContext(linphoneDispatcher) {
-        audioPreferences.putBoolean("echoCancellation", processing.echoCancellation)
-        audioPreferences.putBoolean("noiseSuppression", processing.noiseSuppression)
-        audioPreferences.putBoolean("agc", processing.agc)
-        audioPreferences.putBoolean("echoLimiter", processing.echoLimiter)
+        val normalized = processing.copy(echoLimiter = false)
+        audioPreferences.putBoolean("echoCancellation", normalized.echoCancellation)
+        audioPreferences.putBoolean("noiseSuppression", normalized.noiseSuppression)
+        audioPreferences.putBoolean("agc", normalized.agc)
+        audioPreferences.putBoolean("echoLimiter", false)
         withContext(Dispatchers.IO) { audioPreferences.flush() }
-        _audioSettings.value = _audioSettings.value.copy(processing = processing)
-        if (coreStarted) applyAudioProcessing(processing)
+        _audioSettings.value = _audioSettings.value.copy(processing = normalized)
+        if (coreStarted) applyAudioProcessing(normalized)
     }
 
     override suspend fun startMicrophoneTest() {
@@ -1634,17 +1637,52 @@ class LinphoneVoipEngine : VoipEngine {
         echoCancellation = audioPreferences.getBoolean("echoCancellation", true),
         noiseSuppression = audioPreferences.getBoolean("noiseSuppression", true),
         agc = audioPreferences.getBoolean("agc", true),
-        echoLimiter = audioPreferences.getBoolean("echoLimiter", false)
+        echoLimiter = false
     )
+
+    private fun logActiveCallAudioStats(now: Long) {
+        val runningCalls = core.calls.filter { it.state == Call.State.StreamsRunning }
+        if (runningCalls.isEmpty()) {
+            lastAudioStatsLogAt = 0L
+            return
+        }
+        if (lastAudioStatsLogAt != 0L && now - lastAudioStatsLogAt < 10_000_000_000L) return
+        lastAudioStatsLogAt = now
+        runningCalls.forEachIndexed { index, call ->
+            val stats = call.audioStats ?: return@forEachIndexed
+            val pt = call.currentParams?.usedAudioPayloadType
+            val codec = if (pt != null && pt.mimeType.isNotBlank()) "${pt.mimeType}/${pt.clockRate}" else "unknown"
+            val rttMs = stats.roundTripDelay * 1000f
+            fun fmt(value: Float): String = String.format(java.util.Locale.US, "%.1f", if (value.isFinite()) value else -1f)
+            logger.info(
+                "event=call_audio_stats call=$index codec=$codec " +
+                    "jitterMs=${fmt(stats.jitterBufferSizeMs)} " +
+                    "rxJitter=${fmt(stats.receiverInterarrivalJitter)} " +
+                    "txJitter=${fmt(stats.senderInterarrivalJitter)} " +
+                    "rxLoss=${fmt(stats.receiverLossRate)} " +
+                    "txLoss=${fmt(stats.senderLossRate)} " +
+                    "localLoss=${fmt(stats.localLossRate)} " +
+                    "cumLoss=${stats.rtpCumPacketLoss} " +
+                    "rttMs=${fmt(rttMs)} " +
+                    "rxPkts=${stats.rtpPacketRecv} " +
+                    "txPkts=${stats.rtpPacketSent} " +
+                    "rxKbps=${fmt(stats.downloadBandwidth)} " +
+                    "txKbps=${fmt(stats.uploadBandwidth)}"
+            )
+        }
+    }
 
     private fun applyAudioProcessing(processing: AudioProcessing) {
         if (!coreStarted) return
         applyNativeAudioProcessing(core, processing)
+        val filter = core.echoCancellerFilterName.orEmpty().ifBlank { "default" }
+            .replace(Regex("[^A-Za-z0-9_.:-]"), "_")
         diagnostic(
             "audio_processing",
-            reason = "ecFilter=${core.echoCancellerFilterName.orEmpty()} " +
-                "echoCancellation=${processing.echoCancellation} noiseSuppression=${processing.noiseSuppression} " +
-                "agc=${processing.agc} echoLimiter=${processing.echoLimiter}"
+            reason = "ec:${filter}_aec:${if (processing.echoCancellation) 1 else 0}" +
+                "_ns:${if (processing.noiseSuppression) 1 else 0}" +
+                "_agc:${if (processing.agc) 1 else 0}" +
+                "_el:${if (processing.echoLimiter) 1 else 0}"
         )
     }
 

@@ -38,7 +38,8 @@ class NativeAudioProcessingTest {
             assertTrue(core.isNoiseSuppressionEnabled)
             assertTrue(core.isAgcEnabled)
             assertFalse(core.isEchoLimiterEnabled)
-            assertEquals(1, core.config.getInt("sound", "noisegate", 0))
+            assertEquals(0, core.config.getInt("sound", "noisegate", 1))
+            assertEquals(0, core.config.getInt("sound", "echolimiter", 1))
             assertEquals(1, core.config.getInt("sound", "agc", 0))
 
             applyNativeAudioProcessing(
@@ -53,8 +54,9 @@ class NativeAudioProcessingTest {
             assertFalse(core.isEchoCancellationEnabled)
             assertFalse(core.isNoiseSuppressionEnabled)
             assertFalse(core.isAgcEnabled)
-            assertTrue(core.isEchoLimiterEnabled)
+            assertFalse(core.isEchoLimiterEnabled)
             assertEquals(0, core.config.getInt("sound", "noisegate", 1))
+            assertEquals(0, core.config.getInt("sound", "echolimiter", 1))
             assertEquals(0, core.config.getInt("sound", "agc", 1))
         } finally {
             core.stop()

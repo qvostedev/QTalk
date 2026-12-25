@@ -52,6 +52,9 @@ interface VoiceRoomEngine {
     fun publishOwnedRooms(rooms: List<VoiceRoom>, deletedRoomIds: Set<String>)
     fun setJoinedRoom(roomId: String?, muted: Boolean, deafened: Boolean, screenSharing: Boolean)
     fun setParticipantAudio(participantNumber: String, localVolume: Float, localMuted: Boolean)
+    fun setAudioDevices(inputDeviceName: String?, outputDeviceName: String?) = Unit
+    fun setAudioGain(micSensitivity: Float, speakerVolume: Float, noiseSuppression: Boolean, agc: Boolean) = Unit
+    fun setDiscoverySubnetHint(hostOrIp: String?) = Unit
     fun setAudioSuspended(suspended: Boolean)
     fun clearKickedNotice()
     fun stop()

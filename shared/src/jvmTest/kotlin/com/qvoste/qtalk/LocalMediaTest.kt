@@ -9,15 +9,29 @@ import javax.imageio.ImageIO
 import kotlin.test.*
 
 class LocalMediaTest {
-    @Test fun rejectsOverlongRingtoneWithoutKeepingPartialFiles(): Unit = runBlocking {
+    @Test fun trimsOverlongRingtoneToSixtySeconds(): Unit = runBlocking {
         val directory = Files.createTempDirectory("qtalk-long-ringtone-")
         val source = directory.resolve("long.wav")
         val storage = directory.resolve("stored")
         val format = javax.sound.sampled.AudioFormat(16000f, 16, 1, true, false)
-        val samples = ByteArray(16000 * 2 * 61)
+        val samples = ByteArray(16000 * 2 * 65)
         javax.sound.sampled.AudioInputStream(samples.inputStream(), format, samples.size.toLong() / 2).use {
             javax.sound.sampled.AudioSystem.write(it, javax.sound.sampled.AudioFileFormat.Type.WAVE, source.toFile())
         }
+        val id = importLocalMediaFile(source, false, storage)
+        val wav = storage.resolve("ringtones/${id.removePrefix("custom-")}.wav")
+        javax.sound.sampled.AudioSystem.getAudioInputStream(wav.toFile()).use {
+            assertEquals(16000f, it.format.sampleRate)
+            assertEquals(1, it.format.channels)
+            assertEquals(16000L * 60L, it.frameLength)
+        }
+    }
+
+    @Test fun rejectsInvalidRingtoneWithoutKeepingPartialFiles(): Unit = runBlocking {
+        val directory = Files.createTempDirectory("qtalk-invalid-ringtone-")
+        val source = directory.resolve("broken.mp3")
+        val storage = directory.resolve("stored")
+        Files.writeString(source, "definitely not audio data")
         assertFails { importLocalMediaFile(source, false, storage) }
         assertEquals(0L, Files.list(storage.resolve("ringtones")).use { it.count() })
     }

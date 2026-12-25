@@ -146,6 +146,16 @@ class RoomsTest {
         val decoded = assertNotNull(LanVoiceRoomEngine.decodeVoicePacket(encoded, 0, encoded.size))
         assertEquals("101", decoded.first)
         assertContentEquals(pcm, decoded.second)
+        val decodedWithSeq = assertNotNull(LanVoiceRoomEngine.decodeVoicePacketWithSeq(encoded, 0, encoded.size))
+        assertEquals("101", decodedWithSeq.sender)
+        assertEquals(7, decodedWithSeq.seq)
+        assertContentEquals(pcm, decodedWithSeq.pcm)
+        assertTrue(LanVoiceRoomEngine.shouldAcceptVoiceSeq(null, 0))
+        assertTrue(LanVoiceRoomEngine.shouldAcceptVoiceSeq(7, 8))
+        assertFalse(LanVoiceRoomEngine.shouldAcceptVoiceSeq(7, 7))
+        assertFalse(LanVoiceRoomEngine.shouldAcceptVoiceSeq(7, 6))
+        assertFalse(LanVoiceRoomEngine.shouldAcceptVoiceSeq(17, 7))
+        assertTrue(LanVoiceRoomEngine.shouldAcceptVoiceSeq(200, 0))
         assertTrue(LanVoiceRoomEngine.computeRms(pcm) > 0.1f)
 
         val image = BufferedImage(1920, 1080, BufferedImage.TYPE_INT_RGB)
@@ -153,6 +163,17 @@ class RoomsTest {
         assertTrue(jpeg.size > 100)
         assertEquals(0xFF.toByte(), jpeg[0])
         assertEquals(0xD8.toByte(), jpeg[1])
+    }
+
+    @Test
+    fun rawBgraScreenBitmapsRotateAndReleaseSafely() {
+        val pixels = ByteArray(64 * 64 * 4) { 0x7F }
+        repeat(20) {
+            val bmp = assertNotNull(com.qvoste.qtalk.ui.calls.components.buildRawBgraBitmap(pixels, 64, 64))
+            assertEquals(64, bmp.width)
+            assertEquals(64, bmp.height)
+        }
+        com.qvoste.qtalk.ui.calls.components.releaseScreenFrameBitmaps()
     }
 
     @Test
