@@ -245,7 +245,7 @@ void UdpVideoViewer::stop() {
 void UdpVideoViewer::requestKeyframe() {
     const uint64_t now = steadyNowUs();
     uint64_t prev = lastPliUs_.load();
-    if (now > prev && (now - prev) < 150'000ULL) return; // Rate-limit PLI to max ~6.6/s
+    if (now > prev && (now - prev) < 400'000ULL) return; // Rate-limit PLI to max 2.5/s per viewer
     if (lastPliUs_.compare_exchange_strong(prev, now)) {
         sendControl(PacketType::PLI, now);
         pliSentCount_.fetch_add(1);

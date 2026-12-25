@@ -168,8 +168,10 @@ HostStats ScreenHostSession::stats() const {
 
 void ScreenHostSession::captureLoop() {
     const uint64_t frameIntervalUs = 1'000'000ULL / targetFps_;
+    constexpr uint64_t kMinForcedKeyframeIntervalUs = 600'000ULL;
     uint64_t statsWindowStartUs = steadyNowUs();
     uint64_t lastPreviewUs = 0;
+    uint64_t lastForcedKeyframeUs = 0;
     uint32_t framesInWindow = 0;
     EncodedPacket pkt;
 
@@ -189,7 +191,12 @@ void ScreenHostSession::captureLoop() {
 
         // Only burn encode CPU/GPU cycles if at least one viewer is connected.
         if (transport_.viewerCount() > 0) {
-            const bool wantKey = forceKeyframe_.exchange(false, std::memory_order_acq_rel);
+            bool wantKey = false;
+            if (forceKeyframe_.load(std::memory_order_acquire) &&
+                (lastForcedKeyframeUs == 0 || loopStartUs - lastForcedKeyframeUs >= kMinForcedKeyframeIntervalUs)) {
+                wantKey = forceKeyframe_.exchange(false, std::memory_order_acq_rel);
+                if (wantKey) lastForcedKeyframeUs = loopStartUs;
+            }
             pkt.data.clear();
             pkt.isKeyframe = false;
             if (encoder_->encodeFrame(cf, wantKey, pkt) && !pkt.data.empty()) {

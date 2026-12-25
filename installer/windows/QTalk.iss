@@ -80,4 +80,9 @@ Root: HKCR; Subkey: "qtalk"; ValueType: string; ValueName: "URL Protocol"; Value
 Root: HKCR; Subkey: "qtalk\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExecutable}"" ""%1"""
 
 [Run]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""QTalk LAN"""; Flags: runhidden; StatusMsg: "Настройка брандмауэра..."
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""QTalk LAN"" dir=in action=allow program=""{app}\{#AppExecutable}"" profile=private,domain enable=yes"; Flags: runhidden; StatusMsg: "Настройка брандмауэра..."
 Filename: "{app}\{#AppExecutable}"; Description: "Запустить {#AppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""QTalk LAN"""; Flags: runhidden; RunOnceId: "QTalkFirewallCleanup"

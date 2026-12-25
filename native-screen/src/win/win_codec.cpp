@@ -41,7 +41,7 @@ void ensureMf() {
     (void)init;
 }
 
-// Fast BT.601 BGRA -> NV12 with optional nearest-neighbor scale
+// Fast BT.601 BGRA -> NV12 with 1:1 pixel-exact path and bilinear downscale for >1080p
 void bgraToNv12(
     const uint8_t* src, int srcW, int srcH, int srcStride,
     uint8_t* dstNv12, int dstW, int dstH
@@ -49,16 +49,45 @@ void bgraToNv12(
     uint8_t* yPlane = dstNv12;
     uint8_t* uvPlane = dstNv12 + static_cast<size_t>(dstW) * static_cast<size_t>(dstH);
 
+    if (srcW == dstW && srcH == dstH) {
+        for (int y = 0; y < dstH; ++y) {
+            const uint8_t* sRow = src + static_cast<size_t>(y) * srcStride;
+            uint8_t* yRow = yPlane + static_cast<size_t>(y) * dstW;
+            uint8_t* uvRow = ((y & 1) == 0) ? (uvPlane + static_cast<size_t>(y / 2) * dstW) : nullptr;
+            for (int x = 0; x < dstW; ++x) {
+                const uint8_t* p = sRow + static_cast<size_t>(x) * 4u;
+                int b = p[0], g = p[1], r = p[2];
+                int Y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                yRow[x] = static_cast<uint8_t>(std::clamp(Y, 0, 255));
+                if (uvRow && (x & 1) == 0) {
+                    int U = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                    int V = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                    uvRow[x]     = static_cast<uint8_t>(std::clamp(U, 0, 255));
+                    uvRow[x + 1] = static_cast<uint8_t>(std::clamp(V, 0, 255));
+                }
+            }
+        }
+        return;
+    }
+
     for (int y = 0; y < dstH; ++y) {
-        int sy = (y * srcH) / dstH;
-        const uint8_t* sRow = src + static_cast<size_t>(sy) * srcStride;
+        int sy0 = (y * srcH) / dstH;
+        int sy1 = std::min(sy0 + 1, srcH - 1);
+        const uint8_t* sRow0 = src + static_cast<size_t>(sy0) * srcStride;
+        const uint8_t* sRow1 = src + static_cast<size_t>(sy1) * srcStride;
         uint8_t* yRow = yPlane + static_cast<size_t>(y) * dstW;
         uint8_t* uvRow = ((y & 1) == 0) ? (uvPlane + static_cast<size_t>(y / 2) * dstW) : nullptr;
 
         for (int x = 0; x < dstW; ++x) {
-            int sx = (x * srcW) / dstW;
-            const uint8_t* p = sRow + static_cast<size_t>(sx) * 4u;
-            int b = p[0], g = p[1], r = p[2];
+            int sx0 = (x * srcW) / dstW;
+            int sx1 = std::min(sx0 + 1, srcW - 1);
+            const uint8_t* p00 = sRow0 + static_cast<size_t>(sx0) * 4u;
+            const uint8_t* p10 = sRow0 + static_cast<size_t>(sx1) * 4u;
+            const uint8_t* p01 = sRow1 + static_cast<size_t>(sx0) * 4u;
+            const uint8_t* p11 = sRow1 + static_cast<size_t>(sx1) * 4u;
+            int b = (p00[0] + p10[0] + p01[0] + p11[0] + 2) >> 2;
+            int g = (p00[1] + p10[1] + p01[1] + p11[1] + 2) >> 2;
+            int r = (p00[2] + p10[2] + p01[2] + p11[2] + 2) >> 2;
             int Y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
             yRow[x] = static_cast<uint8_t>(std::clamp(Y, 0, 255));
             if (uvRow && (x & 1) == 0) {
@@ -292,15 +321,23 @@ private:
                 }
             }
 
+            const uint32_t cappedBitrateKbps = std::clamp(bitrateKbps, 500u, 6000u);
             ComPtr<ICodecAPI> api;
             if (SUCCEEDED(mft.As(&api))) {
                 VARIANT v{};
                 v.vt = VT_BOOL; v.boolVal = VARIANT_TRUE;
                 api->SetValue(&CODECAPI_AVLowLatencyMode, &v);
-                v.vt = VT_UI4; v.ulVal = eAVEncCommonRateControlMode_CBR;
-                api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
-                v.vt = VT_UI4; v.ulVal = bitrateKbps * 1000u;
+                v.vt = VT_UI4; v.ulVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
+                if (FAILED(api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v))) {
+                    v.ulVal = eAVEncCommonRateControlMode_CBR;
+                    api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+                }
+                v.vt = VT_UI4; v.ulVal = cappedBitrateKbps * 1000u;
                 api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+                v.vt = VT_UI4; v.ulVal = cappedBitrateKbps * 1250u;
+                api->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+                v.vt = VT_UI4; v.ulVal = cappedBitrateKbps * 250u;
+                api->SetValue(&CODECAPI_AVEncCommonBufferSize, &v);
                 v.vt = VT_UI4; v.ulVal = 0;
                 api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
                 v.vt = VT_UI4; v.ulVal = fps_ * 2;
@@ -311,13 +348,19 @@ private:
             MFCreateMediaType(&outType);
             outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
             outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-            outType->SetUINT32(MF_MT_AVG_BITRATE, bitrateKbps * 1000u);
+            outType->SetUINT32(MF_MT_AVG_BITRATE, cappedBitrateKbps * 1000u);
             outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
             MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, width_, height_);
             MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, fps_, 1);
             MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
-            if (FAILED(mft->SetOutputType(0, outType.Get(), 0))) continue;
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+            if (FAILED(mft->SetOutputType(0, outType.Get(), 0))) {
+                outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main);
+                if (FAILED(mft->SetOutputType(0, outType.Get(), 0))) {
+                    outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
+                    if (FAILED(mft->SetOutputType(0, outType.Get(), 0))) continue;
+                }
+            }
 
             ComPtr<IMFMediaType> inType;
             MFCreateMediaType(&inType);
