@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,10 +56,14 @@ internal fun EmptySection(modifier: Modifier, title: String, text: String) {
 
 @Composable
 internal fun Avatar(initials: String, seed: String?, size: Int) {
-    val colors = seed?.takeIf(String::isNotBlank)?.let(::avatarGradientFor)
-        ?: listOf(ControlBackground, ControlBackground)
+    val fallbackBg = ControlBackground
+    val brush = remember(seed, fallbackBg) {
+        val colors = seed?.takeIf(String::isNotBlank)?.let(::avatarGradientFor)
+            ?: listOf(fallbackBg, fallbackBg)
+        Brush.verticalGradient(colors)
+    }
     Box(
-        Modifier.size(size.dp).background(Brush.verticalGradient(colors), CircleShape),
+        Modifier.size(size.dp).background(brush, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Text(initials, color = if (seed.isNullOrBlank()) TextPrimary else Color.White,
@@ -78,7 +83,7 @@ internal fun ContactAvatar(name: String, telegram: String, size: Int, avatarUrl:
             contentDescription = null,
             modifier = Modifier.size(size.dp).clip(CircleShape),
             contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.High
+            filterQuality = FilterQuality.Low
         )
     }
 }
@@ -112,20 +117,16 @@ internal fun AvatarWithStatus(
 
 @Composable
 private fun BoxScope.AvatarStatusBadge(size: Int, statusColor: Color?) {
-    val centerX = size * (56.2592f / 62f)
-    val centerY = size * (49.3699f / 62f)
-    val cutoutRadius = size * (6.8889f / 62f)
-    val dotRadius = size * (4.59259f / 62f)
-    Box(
-        Modifier.offset((centerX - cutoutRadius).dp, (centerY - cutoutRadius).dp)
-            .size((cutoutRadius * 2).dp)
-            .background(AppBackground, CircleShape)
-    )
-    Box(
-        Modifier.offset((centerX - dotRadius).dp, (centerY - dotRadius).dp)
-            .size((dotRadius * 2).dp)
-            .background(statusColor ?: Online, CircleShape)
-    )
+    val bg = AppBackground
+    val dot = statusColor ?: Online
+    Canvas(Modifier.matchParentSize()) {
+        val center = Offset(
+            x = this.size.width * (56.2592f / 62f),
+            y = this.size.height * (49.3699f / 62f)
+        )
+        drawCircle(color = bg, radius = this.size.width * (6.8889f / 62f), center = center)
+        drawCircle(color = dot, radius = this.size.width * (4.59259f / 62f), center = center)
+    }
 }
 
 @Composable

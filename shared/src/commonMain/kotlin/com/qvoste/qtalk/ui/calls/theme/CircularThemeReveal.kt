@@ -31,24 +31,37 @@ internal fun CircularThemeReveal(
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
     var previousFrame by remember { mutableStateOf<ImageBitmap?>(null) }
+    var capturing by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
-        }) {
+        Box(
+            Modifier.fillMaxSize().then(
+                if (capturing) {
+                    Modifier.drawWithContent {
+                        layer.record { this@drawWithContent.drawContent() }
+                        drawLayer(layer)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+        ) {
             content { selected ->
                 if (selected != mode && !changing) {
                     changing = true
+                    capturing = true
                     scope.launch {
                         try {
                             progress.snapTo(0f)
+                            withFrameNanos { }
                             previousFrame = layer.toImageBitmap()
+                            capturing = false
                             onModeChange(selected)
                             // Allow the new palette to reach the live layer before revealing it.
                             withFrameNanos { }
                             progress.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
                         } finally {
+                            capturing = false
                             previousFrame = null
                             changing = false
                         }
