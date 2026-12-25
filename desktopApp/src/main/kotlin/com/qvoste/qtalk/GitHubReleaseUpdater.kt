@@ -124,11 +124,20 @@ internal fun parseQTalkRelease(json: String): QTalkRelease {
     return QTalkRelease(version, assets, description)
 }
 
+internal fun isPrereleaseVersion(value: String): Boolean =
+    Regex("^\\d+\\.\\d+\\.\\d+-[0-9A-Za-z.-]+$").matches(value)
+
 internal fun isNewerVersion(candidate: String, installed: String): Boolean {
     val candidateParts = parseVersion(candidate) ?: return false
     val installedParts = parseVersion(installed) ?: return false
     return candidateParts.zip(installedParts).firstOrNull { (a, b) -> a != b }
         ?.let { (a, b) -> a > b } ?: false
+}
+
+internal fun shouldInstallRelease(candidate: String, installed: String): Boolean {
+    if (parseVersion(candidate) == null) return false
+    if (isPrereleaseVersion(installed) && !isPrereleaseVersion(candidate)) return true
+    return isNewerVersion(candidate, installed)
 }
 
 private fun parseVersion(value: String): List<Int>? {
@@ -246,7 +255,7 @@ internal class GitHubReleaseUpdater(
             onStatus("У вас установлена последняя версия", null)
             return false
         }
-        if (!isNewerVersion(release.version, installedVersion)) {
+        if (!shouldInstallRelease(release.version, installedVersion)) {
             onStatus("У вас установлена последняя версия", null)
             return false
         }
@@ -360,8 +369,10 @@ internal class GitHubReleaseUpdater(
     }
 
     private fun installLinuxPackage(file: Path, tools: LinuxUpdateTools) {
-        val process = ProcessBuilder(tools.pkexec.toString(), tools.apt.toString(), "install", "-y", file.toAbsolutePath().toString())
-            .redirectErrorStream(true).start()
+        val process = ProcessBuilder(
+            tools.pkexec.toString(), tools.apt.toString(), "install", "-y", "--allow-downgrades",
+            file.toAbsolutePath().toString()
+        ).redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().use { it.readText() }
         check(process.waitFor() == 0) { "Не удалось установить обновление: $output" }
     }

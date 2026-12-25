@@ -86,4 +86,20 @@ class SearchAndPresenceTest {
             assertEquals(EmployeeStatus.BUSY, vm.contacts.value.single().status)
         } finally { vm.close() }
     }
+
+    @Test fun presenceHtmlErrorBodyIsSummarizedToSingleShortLine() {
+        val html = """
+            <!DOCTYPE html><html><head><title>Lỗi</title></head>
+            <body><div>Exception: Thời gian chờ khóa: một quá trình khác đã giữ khóa quá lâu. (dòng 19, tệp &quot;Код&quot;)</div></body></html>
+            ${"x".repeat(4000)}
+        """.trimIndent()
+        val summary = summarizePresenceErrorBody(html)
+        assertFalse(summary.contains("<html", ignoreCase = true))
+        assertFalse(summary.contains('\n'))
+        assertTrue(summary.contains("Exception:"))
+        assertTrue(summary.length <= 200)
+
+        assertEquals("short error", summarizePresenceErrorBody("  short error \n second line"))
+        assertEquals("пустой ответ", summarizePresenceErrorBody("   "))
+    }
 }

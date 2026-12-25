@@ -46,7 +46,7 @@ class GoogleSheetsEmployeePresenceService(
             }
             val responseBody = connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText().trim() }
             check(responseBody.equals("ok", ignoreCase = true)) {
-                "Сервис статусов отклонил обновление: $responseBody"
+                "Сервис статусов отклонил обновление: ${summarizePresenceErrorBody(responseBody)}"
             }
         } finally {
             connection.disconnect()
@@ -83,6 +83,36 @@ class GoogleSheetsEmployeePresenceService(
 
     private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
 
+}
+
+internal fun summarizePresenceErrorBody(responseBody: String): String {
+    val trimmed = responseBody.trim()
+    if (trimmed.isEmpty()) return "пустой ответ"
+    val lower = trimmed.lowercase()
+    if (lower.contains("<!doctype") || lower.contains("<html")) {
+        val title = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(trimmed)?.groupValues?.get(1)
+            ?.replace(Regex("<[^>]+>"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        val exception = Regex("(Exception:[^<\\r\\n]+)", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.groupValues?.get(1)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        val summary = buildList {
+            if (title.isNotBlank()) add(title)
+            if (exception.isNotBlank()) add(exception)
+        }.joinToString(" - ")
+        return (if (summary.isNotBlank()) "HTML error: $summary" else "HTML response (${trimmed.length} chars)")
+            .take(200)
+    }
+    val firstLine = trimmed.lineSequence()
+        .map { it.replace(Regex("\\s+"), " ").trim() }
+        .firstOrNull { it.isNotEmpty() }
+        .orEmpty()
+    return firstLine.take(200)
 }
 
 internal fun isPresenceEndpoint(value: String): Boolean = runCatching {

@@ -219,7 +219,23 @@ class CallsViewModel(
         }
         val initialMe = ownRoomParticipant()
         voiceRoomEngine.start(initialMe.number, initialMe.name, initialMe.avatarUrl, initialMe.telegram)
+        _accountDraft.value?.domain?.takeIf(String::isNotBlank)?.let {
+            voiceRoomEngine.setDiscoverySubnetHint(it)
+        }
         publishManagedRooms()
+        scope.launch {
+            voipEngine.audioSettings.collectLatest { settings ->
+                val inName = settings.inputDevices.firstOrNull { it.id == settings.selectedInputDeviceId }?.name
+                val outName = settings.outputDevices.firstOrNull { it.id == settings.selectedOutputDeviceId }?.name
+                voiceRoomEngine.setAudioDevices(inName, outName)
+                voiceRoomEngine.setAudioGain(
+                    micSensitivity = settings.microphoneSensitivity,
+                    speakerVolume = settings.speakerVolume,
+                    noiseSuppression = settings.processing.noiseSuppression,
+                    agc = settings.processing.agc
+                )
+            }
+        }
         scope.launch {
             voiceRoomEngine.remoteRooms.collectLatest { rebuildMergedRooms() }
         }
@@ -278,6 +294,7 @@ class CallsViewModel(
         _contacts.value = _contacts.value.classifyForAccount(_accountNumber.value)
         _accountDraft.value = account
         pendingAccount = account
+        account.domain.takeIf(String::isNotBlank)?.let { voiceRoomEngine.setDiscoverySubnetHint(it) }
         connectSip(account)
     }
 
@@ -649,28 +666,20 @@ class CallsViewModel(
                 val preferRemoteMeta = !existing.isOwner(own) && remote.ownerNumber.isNotBlank()
                 val base = if (preferRemoteMeta) remote else existing
                 val remoteByNum = remote.participants.associateBy { it.number.normalizedContactNumber().ifBlank { it.number } }
+                val localPrefsByNum = existing.participants.associateBy {
+                    it.number.normalizedContactNumber().ifBlank { it.number }
+                }
                 val mergedParticipants = buildList {
-                    for (p in base.participants) {
-                        val key = p.number.normalizedContactNumber().ifBlank { p.number }
-                        if (key == own) continue
-                        val live = remoteByNum[key]
-                        if (live != null) {
-                            add(
-                                live.copy(
-                                    localMuted = p.localMuted || live.localMuted,
-                                    localVolume = if (p.localVolume != 1f) p.localVolume else live.localVolume,
-                                    serverMuted = key in base.serverMutedNumbers || live.serverMuted
-                                )
-                            )
-                        } else {
-                            add(p.copy(serverMuted = key in base.serverMutedNumbers || p.serverMuted))
-                        }
-                    }
                     for ((key, live) in remoteByNum) {
                         if (key == own) continue
-                        if (none { it.number.normalizedContactNumber().ifBlank { it.number } == key }) {
-                            add(live.copy(serverMuted = key in base.serverMutedNumbers || live.serverMuted))
-                        }
+                        val pref = localPrefsByNum[key]
+                        add(
+                            live.copy(
+                                localMuted = (pref?.localMuted == true) || live.localMuted,
+                                localVolume = if (pref != null && pref.localVolume != 1f) pref.localVolume else live.localVolume,
+                                serverMuted = key in base.serverMutedNumbers || live.serverMuted
+                            )
+                        )
                     }
                 }
                 base.copy(
@@ -680,11 +689,25 @@ class CallsViewModel(
             }
         }
 
+        // Enforce global invariant when live remote rooms exist: each remote participant number
+        // can appear in at most one room (the live room reported by remoteRooms).
+        val liveRoomByParticipant = mutableMapOf<String, String>()
+        for (remote in voiceRoomEngine.remoteRooms.value) {
+            if (remote.id in deleted) continue
+            for (p in remote.participants) {
+                val key = p.number.normalizedContactNumber().ifBlank { p.number }
+                if (key.isNotBlank() && key != own) {
+                    liveRoomByParticipant[key] = remote.id
+                }
+            }
+        }
+
         val activeId = _activeRoomId.value
         val meSpeaking = voiceRoomEngine.localSpeaking.value && !_roomMicrophoneMuted.value && !_roomDeafened.value
         _rooms.value = byId.values.map { room ->
-            val withoutMe = room.participants.filterNot {
-                it.number.normalizedContactNumber().ifBlank { it.number } == own
+            val withoutMe = room.participants.filterNot { p ->
+                val key = p.number.normalizedContactNumber().ifBlank { p.number }
+                key == own || (liveRoomByParticipant[key] != null && liveRoomByParticipant[key] != room.id)
             }
             if (room.id == activeId) {
                 val serverMuted = own in room.serverMutedNumbers
@@ -986,7 +1009,7 @@ class CallsViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                AppLog.warn("Presence publish failed: ${error.message ?: error::class.simpleName}")
+                AppLog.warn("Presence publish failed: ${sanitizePresenceLogError(error)}")
             }
         }
     }
@@ -1004,8 +1027,34 @@ class CallsViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            AppLog.warn("Presence refresh failed: ${error.message ?: error::class.simpleName}")
+            AppLog.warn("Presence refresh failed: ${sanitizePresenceLogError(error)}")
         }
+    }
+
+    private fun sanitizePresenceLogError(error: Exception): String {
+        val raw = error.message?.trim().orEmpty()
+        if (raw.isEmpty()) return error::class.simpleName ?: "Exception"
+        val lower = raw.lowercase()
+        if (lower.contains("<!doctype") || lower.contains("<html")) {
+            val prefix = raw.substringBefore("<!").substringBefore("<html").substringBefore("<HTML").trim()
+            val exception = Regex("(Exception:[^<\\r\\n]+)", RegexOption.IGNORE_CASE)
+                .find(raw)?.groupValues?.get(1)
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                .orEmpty()
+            val detail = when {
+                exception.isNotBlank() && prefix.isNotBlank() -> "$prefix $exception"
+                exception.isNotBlank() -> "HTML error: $exception"
+                prefix.isNotBlank() -> "$prefix [HTML response, ${raw.length} chars]"
+                else -> "HTML response (${raw.length} chars)"
+            }
+            return detail.take(200)
+        }
+        return raw.lineSequence()
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+            .take(200)
     }
 
     private fun applyPresence(statuses: Map<String, EmployeeStatus>) {

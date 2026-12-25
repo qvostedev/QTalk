@@ -160,6 +160,46 @@ class GitHubReleaseUpdaterTest {
     }
 
     @Test
+    fun manualUpdateFromAnyBetaAllowsSwitchingToLatestStableRelease() = runBlocking {
+        assertTrue(shouldInstallRelease("1.1.5", "1.1.6-beta"))
+        assertTrue(shouldInstallRelease("1.1.5", "1.1.5-beta"))
+        assertTrue(shouldInstallRelease("1.1.5", "1.1.5-beta9"))
+        assertTrue(shouldInstallRelease("1.1.5", "1.1.4-beta"))
+        assertFalse(shouldInstallRelease("1.1.5", "1.1.5"))
+        assertFalse(shouldInstallRelease("1.1.4", "1.1.5"))
+        assertFalse(shouldInstallRelease("unknown", "1.1.6-beta"))
+
+        var downloaded = false
+        val release = QTalkRelease(
+            version = "1.1.5",
+            assets = listOf(
+                ReleaseAsset(
+                    name = "QTalk-Setup-1.1.5.exe",
+                    url = java.net.URI("https://github.com/qvostedev/QTalk/releases/download/v1.1.5/QTalk-Setup-1.1.5.exe"),
+                    size = 1024L,
+                    digest = "sha256:${"0".repeat(64)}"
+                )
+            )
+        )
+        val updater = GitHubReleaseUpdater(
+            installedVersion = "1.1.6-beta",
+            platform = { UpdatePlatform("Windows 11", "amd64", "desktop", "") },
+            releaseSource = { release },
+            installerDownload = { _, _, _, _ ->
+                downloaded = true
+                error("stop-after-download-start")
+            }
+        )
+        // Background check stays quiet for beta builds when candidate is not newer.
+        assertNull(updater.availableRelease())
+        // Manual "Обновить" proceeds to download the latest stable release.
+        assertFailsWith<IllegalStateException> {
+            updater.checkAndInstall { _, _ -> }
+        }
+        assertTrue(downloaded)
+    }
+
+    @Test
     fun readsReleaseAssetsAndSelectsInstallerForPlatform() {
         val release = parseQTalkRelease(
             """{
